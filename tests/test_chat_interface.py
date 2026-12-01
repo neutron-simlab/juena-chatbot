@@ -53,6 +53,8 @@ def _import_chat_interface(monkeypatch):
         lambda: SimpleNamespace(active=False, thread_id=None),
     )
     monkeypatch.setattr(module, "render_running_response", Mock())
+    # The level and model toolbar has its own test (test_levels.py).
+    monkeypatch.setattr(module, "render_composer_tools", Mock())
     return module
 
 
@@ -147,7 +149,7 @@ def test_render_chat_interface_offers_starter_topics_on_empty_chat(monkeypatch) 
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=Mock(return_value=None),
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
         error=Mock(),
     )
 
@@ -188,7 +190,7 @@ def test_render_chat_interface_sends_selected_starter_topic(monkeypatch) -> None
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=Mock(return_value=None),
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
         error=Mock(),
     )
 
@@ -236,7 +238,7 @@ def test_render_chat_interface_does_not_duplicate_intro_for_existing_history(mon
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=Mock(return_value=None),
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
     )
 
     monkeypatch.setattr(chat_interface, "st", fake_st)
@@ -276,7 +278,7 @@ def test_render_chat_interface_uses_attachment_enabled_chat_input(monkeypatch, m
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=chat_input_mock,
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
     )
     if mention_thread:
         session_state.filesystem_mention = {"thread_id": mention_thread, "path": "/workspace/analysis.py"}
@@ -333,7 +335,7 @@ def test_render_chat_interface_streams_attachments(monkeypatch) -> None:
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=Mock(return_value=submission),
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
         error=Mock(),
     )
 
@@ -382,7 +384,7 @@ def test_a_new_turn_is_drawn_above_the_composer(monkeypatch) -> None:
             open_blocks.pop()
             return False
 
-    def container():
+    def container(**_kwargs):
         created.append(len(created))
         events.append(("block", created[-1]))
         return _Block(created[-1])
@@ -455,7 +457,7 @@ def test_render_chat_interface_preserves_raw_math_in_user_message(monkeypatch) -
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=Mock(return_value=submission),
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
         error=Mock(),
     )
 
@@ -510,7 +512,7 @@ def test_render_chat_interface_refuses_bad_uploads_without_touching_history(
     fake_st = SimpleNamespace(
         session_state=session_state,
         chat_input=Mock(return_value=SimpleNamespace(text="have a look", files=files)),
-        container=lambda: _DummyContext(),
+        container=lambda **_kwargs: _DummyContext(),
         error=error_mock,
     )
 
@@ -556,7 +558,7 @@ def test_a_pending_interrupt_replaces_the_composer(monkeypatch) -> None:
         SimpleNamespace(
             session_state=session_state,
             chat_input=chat_input_mock,
-            container=lambda: _DummyContext(),
+            container=lambda **_kwargs: _DummyContext(),
             error=Mock(),
         ),
     )
