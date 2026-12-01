@@ -19,6 +19,7 @@ from juena_core.llms_providers import get_default_model
 from app.sidebar import render_sidebar
 from app.profile_page import render_profile_page, render_blablador_guidance
 from app.chat_interface import render_chat_interface
+from app.composer import DEFAULT_LEVEL
 from app.client_setup import initialize_client
 from app.ui_components import FILES_PANEL_KEY, render_files_panel_styles
 from juena_core.ui.chat_storage import get_chat_storage
@@ -103,6 +104,10 @@ if "show_system_messages" not in st.session_state:
 st.session_state.selected_provider = "blablador"
 if "selected_model" not in st.session_state:
     st.session_state.selected_model = get_default_model("blablador")
+# Set before anything can send a message: without a level, a turn runs
+# without one.
+if "selected_level" not in st.session_state:
+    st.session_state.selected_level = DEFAULT_LEVEL
 
 # Initialize the remote, user-owned chat storage adapter.
 st.session_state.chat_storage = get_chat_storage(client)

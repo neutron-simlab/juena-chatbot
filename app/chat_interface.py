@@ -36,6 +36,7 @@ from app.ui_components import (
     reset_rendered_artifacts,
 )
 from juena.core.config import global_config
+from app.composer import COMPOSER_KEY, render_composer_tools
 from juena_core.ui.run_stream import get_stream_controller, start_response
 
 
@@ -251,12 +252,13 @@ def render_chat_interface() -> None:
     if draft := st.session_state.pop("steering_draft", None):
         st.session_state["chat_prompt"] = draft["text"]
     starter_prompt: str | None = None
-    if st.session_state.client and not st.session_state.messages:
-        with st.container():
-            submission = st.chat_input(**_chat_input_kwargs())
-        starter_prompt = render_starter_topics()
-    else:
+    # One composer box: the message input, with the level and model for the
+    # next message in a row under it.
+    with st.container(key=COMPOSER_KEY):
         submission = st.chat_input(**_chat_input_kwargs())
+        render_composer_tools(disabled=running)
+    if st.session_state.client and not st.session_state.messages:
+        starter_prompt = render_starter_topics()
 
     prompt, attachments = _normalize_chat_submission(submission)
     if submission is None and starter_prompt:

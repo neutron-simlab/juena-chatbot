@@ -11,11 +11,6 @@ import textwrap
 
 from juena.clients.client import AgentAuthenticationError, AgentClientError
 from juena.core.config import global_config
-from juena_core.llms_providers import (
-    get_available_models,
-    get_default_model,
-    format_model_name,
-)
 from juena_core.ui.chat_storage import Chat, ChatStorage
 
 
@@ -193,24 +188,6 @@ def render_sidebar() -> None:
         st.caption("Blablador · your personal key")
         if not current_user.get("chat_ready", False):
             st.warning("Add your Blablador key in My profile to chat.")
-
-        model_options = get_available_models(st.session_state.selected_provider)
-
-        if st.session_state.selected_model not in model_options:
-            default = get_default_model(st.session_state.selected_provider)
-            st.session_state.selected_model = default if default in model_options else (model_options[0] if model_options else "")
-
-        selected_model = st.selectbox(
-            "Model",
-            options=model_options,
-            index=model_options.index(st.session_state.selected_model) if st.session_state.selected_model in model_options else 0,
-            format_func=lambda m: format_model_name(st.session_state.selected_provider, m),
-            help="Select the model to use"
-        )
-        
-        if selected_model != st.session_state.selected_model:
-            st.session_state.selected_model = selected_model
-            st.info(f"Model changed to **{selected_model}**. Next message will use the new model.")
 
         show_system = st.checkbox(
             "Show system messages",

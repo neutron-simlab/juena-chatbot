@@ -12,6 +12,7 @@ from langchain.agents.structured_output import ToolStrategy
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from juena_core.agents.ask_user import build_ask_user_tool
+from juena.agents.levels import SPECIALIST_LEVELS
 from juena_core.agents.specialist_runtime import (
     UNATTENDED_NOTICE,
     build_specialist_backend,
@@ -122,6 +123,8 @@ def build_neutron_research_specialist(
         filesystem_tool_descriptions=FILESYSTEM_TOOL_DESCRIPTIONS,
         specialist_name=NEUTRON_RESEARCH_SPECIALIST_NAME,
         unattended=unattended,
+        # Background jobs keep their own budget; levels are per message.
+        levels=None if unattended else SPECIALIST_LEVELS,
     )
     if tavily_tool is not None:
         middleware = [PersonalToolsMiddleware("tavily", ("tavily_search", "tavily_extract")), *middleware]

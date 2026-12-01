@@ -14,6 +14,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from app.composer import COMPOSER_KEY, COMPOSER_TOOLS_KEY
 from juena_core.ui.components import (
     PLOT_PREVIEW_WIDTH_PX,
     RENDERED_ARTIFACTS_KEY,
@@ -54,8 +55,8 @@ __all__ = [
     "should_collapse_tool_payload",
 ]
 
-CHAT_INPUT_MIN_HEIGHT_REM = 7.5
-CHAT_INPUT_TEXTAREA_MIN_HEIGHT_REM = 5.5
+CHAT_INPUT_MIN_HEIGHT_REM = 4.5
+CHAT_INPUT_TEXTAREA_MIN_HEIGHT_REM = 3
 
 # The container holding the file browser. Streamlit turns a container key into
 # the CSS class ``st-key-<key>``, which is how the styles below find its column.
@@ -119,7 +120,13 @@ def render_header_with_logo() -> None:
 
 
 def render_chat_input_styles() -> None:
-    """Inject lightweight CSS tweaks for a taller chat composer."""
+    """Style the composer: one rounded box holding the message input and,
+    under it, the toolbar with the level and model for the next message.
+
+    The box takes the input's border and focus colour, so the input draws no
+    box of its own inside it. The toolbar controls keep Streamlit's own focus
+    outlines.
+    """
     st.markdown(
         f"""
         <style>
@@ -133,6 +140,48 @@ def render_chat_input_styles() -> None:
         div[data-testid="stChatInput"] > div {{
             min-height: {CHAT_INPUT_MIN_HEIGHT_REM}rem;
             align-items: stretch;
+        }}
+
+        .st-key-{COMPOSER_KEY} {{
+            --composer-border: #e4e4e7;
+            gap: 0.125rem;
+            padding: 0.25rem 0.5rem 0.5rem;
+            border: 1px solid var(--composer-border);
+            border-radius: 1.125rem;
+            background: #ffffff;
+            box-shadow: 0 1px 2px rgb(20 15 10 / 0.05), 0 4px 16px rgb(20 15 10 / 0.06);
+        }}
+
+        .st-key-{COMPOSER_KEY}:has(textarea:focus) {{
+            --composer-border: #60a5fa;
+        }}
+
+        @media (prefers-reduced-motion: no-preference) {{
+            .st-key-{COMPOSER_KEY} {{
+                transition: border-color 0.15s;
+            }}
+        }}
+
+        .st-key-{COMPOSER_KEY} div[data-testid="stChatInput"] > div {{
+            border-color: transparent;
+            background: transparent;
+            box-shadow: none;
+        }}
+
+        .st-key-{COMPOSER_TOOLS_KEY} {{
+            padding-inline: 0.25rem;
+        }}
+
+        .st-key-{COMPOSER_TOOLS_KEY} [data-testid="stButtonGroup"] button {{
+            min-height: 1.875rem;
+            padding-block: 0;
+            padding-inline: 0.75rem;
+            font-size: 0.8125rem;
+        }}
+
+        .st-key-{COMPOSER_TOOLS_KEY} [data-baseweb="select"] > div {{
+            min-height: 1.875rem;
+            font-size: 0.8125rem;
         }}
         </style>
         """,

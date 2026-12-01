@@ -14,6 +14,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from juena_core.agents.ask_user import build_ask_user_tool
 from juena_core.config import settings
+from juena.agents.levels import SPECIALIST_LEVELS
 from juena_core.agents.specialist_runtime import (
     UNATTENDED_NOTICE,
     build_specialist_backend,
@@ -198,6 +199,8 @@ def build_software_specialist(
         execution_middleware=(SandboxExecutionMiddleware(),) if can_execute else (),
         interrupt_on={"execute": False} if can_execute else None,
         unattended=unattended,
+        # Background jobs keep their own budget; levels are per message.
+        levels=None if unattended else SPECIALIST_LEVELS,
     )
     if context7_tools:
         middleware = [PersonalToolsMiddleware("context7", ("resolve-library-id", "query-docs")), *middleware]
