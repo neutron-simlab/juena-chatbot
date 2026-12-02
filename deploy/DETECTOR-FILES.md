@@ -10,9 +10,19 @@ Text-based `.dat` files are also accepted for numerical data or instrument outpu
 They must contain UTF-8 text. The extension alone does not specify columns or units;
 provide these in your message when they are not documented in the file.
 
+PDF files, such as papers, are converted to Markdown when you send the message;
+the activity box shows "Converting paper.pdf to Markdown…" meanwhile, and
+"Waiting for another PDF conversion…" when another one is running. The Markdown
+is stored next to the PDF as `paper.pdf.md`, and that is what the assistants
+read. There is no OCR: a scanned PDF without a text layer is refused, as is one
+that cannot be converted; the message then gets an error instead of an answer,
+and nothing from it is stored. Equations and complex tables may come out
+imperfect.
+
 | Limit | Value |
 | --- | --- |
 | TIFF file | 64 MiB |
+| PDF file | 64 MiB, 100 pages (`JUENA_PDF_MAX_PAGES`) |
 | Text file, including `.dat` | 1 MiB |
 | Attachments per message | 5 |
 | Combined attachment bytes per message | 96 MiB |

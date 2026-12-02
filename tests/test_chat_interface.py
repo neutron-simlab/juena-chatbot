@@ -304,7 +304,7 @@ def test_render_chat_interface_uses_attachment_enabled_chat_input(monkeypatch, m
         max_upload_size=64,
         file_type=[
             "c", "cfg", "cpp", "css", "csv", "dat", "go", "html", "ini", "ipynb",
-            "java", "js", "json", "log", "md", "py", "rs", "sh", "sql", "tif",
+            "java", "js", "json", "log", "md", "pdf", "py", "rs", "sh", "sql", "tif",
             "tiff", "toml", "ts", "txt", "xml", "yaml", "yml",
         ],
     )

@@ -11,7 +11,12 @@ dependencies = [
     # The shared infrastructure: server, agent kit, persistence, client, the
     # Streamlit shell and the optional Podman sandbox. It also owns the
     # LangChain-family version bounds validated together in juena-core's CP0b.
-    "juena-core[ui,mcp,sandbox]",
+    "juena-core[ui,mcp,sandbox,pdf]",
+    # Docling's model runtime, from core's `pdf` extra. Listed here only so the
+    # sources below can install the CPU builds on Linux; core's Docling bounds
+    # choose the versions.
+    "torch",
+    "torchvision",
     # Imported directly by the modules that stay in this application. Declared
     # without duplicate bounds on purpose: core constrains the shared framework
     # family and this application's uv.lock pins the whole resolved set. A
@@ -63,7 +68,10 @@ build-backend = "hatchling.build"
 
 # Immutable revisions; publish new core commits before remote builds.
 [tool.uv.sources]
-juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "c59e9ac87721074b45146bb2851cee9640a73b01" }
+juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "78361a4615a2d203d536b23a278ea0a31a78e5df" }
+# PyPI's Linux torch wheels bundle CUDA (several GB); the server runs on CPU.
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 juena-rag = { git = "https://github.com/neutron-simlab/juena-rag.git", rev = "db98edd752967a48ef49fd61f7ee53ad47bcc23c" }
 
 [tool.hatch.build.targets.wheel]
@@ -74,3 +82,8 @@ testpaths = ["tests"]
 filterwarnings = [
     "error::langchain_core._api.deprecation.LangChainDeprecationWarning",
 ]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

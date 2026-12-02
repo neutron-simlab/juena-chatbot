@@ -123,6 +123,16 @@ services:
       - SANDBOX_IDLE_TTL_SECONDS=${SANDBOX_IDLE_TTL_SECONDS:-86400}
       - SANDBOX_ARTIFACT_ROOT=/data/artifacts
       - SANDBOX_AUDIT_FILE=/data/audit/sandbox.jsonl
+
+      # PDF uploads are converted with Docling, whose models the image bakes in.
+      # Offline for this service only: juena-rag and rag-ingest share the image,
+      # and ingestion downloads its tokenizer from Hugging Face.
+      - JUENA_PDF_MODELS_PATH=/opt/docling-models
+      - HF_HUB_OFFLINE=1
+      - JUENA_PDF_MAX_PAGES=${JUENA_PDF_MAX_PAGES:-100}
+      - JUENA_PDF_TIMEOUT_SECONDS=${JUENA_PDF_TIMEOUT_SECONDS:-120}
+      - JUENA_PDF_QUEUE_WAIT_SECONDS=${JUENA_PDF_QUEUE_WAIT_SECONDS:-}
+      - JUENA_PDF_MAX_WAITING=${JUENA_PDF_MAX_WAITING:-2}
       
       # LangSmith Tracing (optional)
       - LANGSMITH_TRACING=${LANGSMITH_TRACING:-false}

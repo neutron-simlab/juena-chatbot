@@ -142,6 +142,23 @@ class Config:
         os.getenv("SANDBOX_AUDIT_FILE", str(_repo_data_dir("audit", "sandbox.jsonl")))
     )
 
+    # PDF uploads are converted to Markdown with Docling before the turn starts.
+    # One conversion runs at a time and JUENA_PDF_MAX_WAITING more may wait,
+    # each at most JUENA_PDF_QUEUE_WAIT_SECONDS (unset: about one conversion).
+    # JUENA_PDF_MODELS_PATH holds Docling's models; unset, they are downloaded
+    # from Hugging Face on first use, which an intranet server cannot do.
+    JUENA_PDF_MAX_PAGES = int(os.getenv("JUENA_PDF_MAX_PAGES", "100"))
+    JUENA_PDF_TIMEOUT_SECONDS = float(os.getenv("JUENA_PDF_TIMEOUT_SECONDS", "120"))
+    JUENA_PDF_QUEUE_WAIT_SECONDS = (
+        float(os.environ["JUENA_PDF_QUEUE_WAIT_SECONDS"])
+        if os.getenv("JUENA_PDF_QUEUE_WAIT_SECONDS", "").strip() else None
+    )
+    JUENA_PDF_MAX_WAITING = int(os.getenv("JUENA_PDF_MAX_WAITING", "2"))
+    JUENA_PDF_MODELS_PATH = (
+        Path(os.environ["JUENA_PDF_MODELS_PATH"])
+        if os.getenv("JUENA_PDF_MODELS_PATH", "").strip() else None
+    )
+
     SERVER_HOST = os.getenv("SERVER_HOST", "0.0.0.0")
     SERVER_PORT = int(os.getenv("SERVER_PORT", "8080"))
     UI_PORT = int(os.getenv("UI_PORT", "9501"))
