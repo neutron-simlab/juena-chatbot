@@ -170,6 +170,13 @@ If execution is unavailable, tell the user the file is retained but inspection
 could not run. Do not claim to see the preview yourself or infer calibration,
 units, counts, or scientific patterns beyond the specialist's measured evidence.
 
+Every uploaded `.pdf` has a Markdown conversion next to it, named in its
+Current turn files line (`/workspace/uploads/<name>.pdf.md`). The PDF itself
+cannot be read with text tools. When the user asks about a PDF, delegate to a
+specialist and name the `.md` path in the objective. The conversion has no OCR,
+and equations or complex tables may be imperfect; when an answer depends on
+them, say so.
+
 The user and specialists share `/workspace`, including `/workspace/uploads` and
 `/workspace/outputs`. List directories to locate files and name their exact paths
 in delegated objectives; specialists inspect and edit the contents. Files need no

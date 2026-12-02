@@ -29,7 +29,7 @@ setup includes the search service and databases.
 
 - Ask research questions and follow the sources behind an answer.
 - Search configured scientific software repositories and inspect relevant code.
-- Upload text, DAT, and TIFF files and work with them in a conversation.
+- Upload text, DAT, TIFF, and PDF files and work with them in a conversation.
 - Review and approve Python or shell commands before they run in an isolated
   environment, then collect the resulting plots and files.
 - Keep conversations and shared working files, and send longer research tasks
@@ -112,7 +112,7 @@ sharing a change with your collaborators.
 | [Troubleshooting](deploy/TROUBLESHOOTING.md) | Resolve common sign-in, search, and execution problems |
 | [Personal API keys](deploy/PERSONAL-API-KEYS.md) | Set up the keys used for chat and optional tools |
 | [Repository maintenance](HOW-TO-ADD-REPO.md) | Add knowledge sources and keep them searchable |
-| [Detector files](deploy/DETECTOR-FILES.md) | Work with TIFF and DAT files |
+| [Detector files](deploy/DETECTOR-FILES.md) | Work with TIFF, DAT, and PDF files |
 | [Steering and Stop](deploy/STEERING-AND-STOP.md) | Adjust or stop an answer while it is running |
 | [Sandbox](deploy/SANDBOX.md) | Set up the optional code-execution worker |
 | [iffLogin setup](deploy/SAML-IFFLOGIN.md) | Configure institutional sign-in |

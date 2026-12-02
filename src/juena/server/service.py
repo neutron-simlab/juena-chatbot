@@ -15,12 +15,14 @@ from langchain_core._api import LangChainBetaWarning
 
 from juena_core.filesystem import get_filesystem
 from juena_core.log import get_logger
+from juena_core.pdf import DoclingPdfConverter, PdfSettings
 from juena_core.sandbox.approvals import SandboxResumeInput, register_sandbox_interrupt
 from juena_core.sandbox.runtime import (
     delete_runtime_workspace,
     sandbox_lifespan,
     stage_runtime_inputs,
 )
+from juena_core.server.chat.pdf_conversion import PdfConversion
 from juena_core.server.service import StreamPolicy, ThreadWorkspace, create_app
 
 from juena.core.config import global_config
@@ -76,12 +78,25 @@ async def _optional_saml_lifespan() -> AsyncGenerator[None, None]:
         yield
 
 
+# Docling without OCR, for PDF uploads; the models load on the first PDF.
+PDF_SETTINGS = PdfSettings(
+    max_pages=global_config.JUENA_PDF_MAX_PAGES,
+    timeout_seconds=global_config.JUENA_PDF_TIMEOUT_SECONDS,
+    artifacts_path=global_config.JUENA_PDF_MODELS_PATH,
+)
+
 app = create_app(
     principal=session_principal,
     invocation_guard=require_chat_credentials,
     invocation_error=credential_error_message,
     filesystem=get_filesystem(),
     upload_policy=UPLOAD_POLICY,
+    pdf_conversion=PdfConversion(
+        DoclingPdfConverter(PDF_SETTINGS),
+        timeout_seconds=PDF_SETTINGS.timeout_seconds,
+        max_waiting=global_config.JUENA_PDF_MAX_WAITING,
+        queue_wait_seconds=global_config.JUENA_PDF_QUEUE_WAIT_SECONDS,
+    ),
     run_controls=True,
     browser_origins=tuple(dict.fromkeys(
         f"{urlsplit(url).scheme}://{urlsplit(url).netloc}"

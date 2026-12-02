@@ -13,6 +13,9 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --extra services --no-install-project
 COPY src/ ./src/
 RUN uv sync --frozen --no-dev --extra services --no-editable
+# Docling's models for PDF uploads, baked in so the server never downloads them.
+# The full path: the virtual environment is on PATH only in the runtime stage.
+RUN /app/.venv/bin/docling-tools models download --output-dir /opt/docling-models layout tableformer
 
 FROM python:3.11-slim-bookworm AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -21,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 JUENA_APP_ROOT=/app
 COPY --from=build /app/.venv /app/.venv
+COPY --from=build /opt/docling-models /opt/docling-models
 COPY app/ ./app/
 COPY config/ ./config/
 COPY .streamlit/ ./.streamlit/
