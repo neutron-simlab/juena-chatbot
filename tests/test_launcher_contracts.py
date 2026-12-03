@@ -417,6 +417,21 @@ def test_sandbox_test_runs_in_development_application(tmp_path: Path):
     )
 
 
+def test_development_app_context_keeps_database_on_original_engine(tmp_path: Path):
+    env = _launcher(tmp_path)
+    env["JUENA_DEV_APP_CONTEXT"] = "provider-vm"
+    for args in (["up"], ["sandbox-test"], ["build", "juena-chatbot"], ["up", "postgres"]):
+        result = subprocess.run([str(tmp_path / "juena"), *args], env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    commands = (tmp_path / "commands").read_text().splitlines()
+    assert any(line.startswith("compose ") and line.endswith("postgres juena-rag") for line in commands)
+    assert any(line.startswith("--context provider-vm compose ") and "--no-deps juena-chatbot" in line for line in commands)
+    assert any(line.startswith("--context provider-vm compose ") and "juena.deployment.sandbox_check" in line for line in commands)
+    assert any(line.startswith("--context provider-vm compose ") and line.endswith("build juena-chatbot") for line in commands)
+    starts = [line for line in commands if " up " in line]
+    assert len(starts) == 3 and starts[-1].startswith("compose ") and starts[-1].endswith(" postgres")
+
+
 def test_up_uses_database_port_and_credentials_from_dotenv(tmp_path: Path):
     env = _launcher(tmp_path)
     for key in ("POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"):

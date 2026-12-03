@@ -51,6 +51,15 @@ With the provider running, set `SANDBOX_ENABLED=true` in `.env`. Start the stack
 
 The second command uses the application image and settings of the running development stack. It creates a disposable conversation, exercises both analysis paths and cleans up the generated files.
 
+If OpenSandbox runs in a separate Podman VM, set `JUENA_DEV_APP_CONTEXT` in `.env` to that VM’s Docker context. Copy the example development override into the checkout’s local configuration.
+
+```bash
+mkdir -p .sandbox/local-opensandbox
+cp deploy/opensandbox/compose.dev-podman.yml .sandbox/local-opensandbox/compose.yml
+```
+
+The example reaches the original PostgreSQL and RAG services through `host.containers.internal` and maps the VM’s loopback to `169.254.79.1` inside the app. Use that address in `OPENSANDBOX_DOMAIN` and the provider’s advertised address (`server.eip`). Mount the same conversation workspace and the provider’s private staging directory. Before the first switch, stop the old app and copy its artifact and audit volumes. The launcher starts PostgreSQL and RAG on the original engine and the chatbot on the VM. `./juena logs`, `./juena build juena-chatbot` and `./juena sandbox-test` use the app’s context.
+
 For a standalone upstream SDK and LangChain adapter trial, use a dedicated local engine. The script starts a loopback service, calculates from a selected synthetic CSV, downloads the result, restarts the provider and interrupts a running command.
 
 ```bash
