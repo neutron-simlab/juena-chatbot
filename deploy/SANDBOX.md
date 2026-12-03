@@ -18,7 +18,7 @@ Setup installs OpenSandbox Server 1.3.0 under the dedicated `juena-osb` account 
 
 The management API and direct execution ports bind to the gateway of the dedicated internal Docker bridge `172.30.94.0/29`. Host firewall rules restrict access to the application, the service account and host administrators. During preflight, a second application container can reach the same private gateway for the test. The scientific process runs as a non-root user with deny-by-default egress. Choose a non-conflicting network before installing on a host where this CIDR is already assigned.
 
-Setup builds a candidate application and runs its typed TIFF comparison through result collection. On success it writes the candidate settings beside the installed environment, with the suffix `.opensandbox-ready`. The serving application continues using its current configuration until cutover.
+Setup builds a candidate application and tests both the typed TIFF comparison and the software specialist’s Write and Run tools. The latter creates a Python script, checks its Unix permissions are `0600`, runs it, downloads the script and the sine-wave PNG through the artifact handler, and decodes the image. On success setup writes the candidate settings beside the installed environment, with the suffix `.opensandbox-ready`.
 
 ## Cutover and rollback
 
@@ -41,6 +41,15 @@ To roll back, drain active analyses, restore the previous environment and deploy
 ## Development
 
 Chat starts with execution disabled by default. To use the provider, configure `OPENSANDBOX_DOMAIN`, `OPENSANDBOX_API_KEY`, `OPENSANDBOX_IMAGE` and the absolute `OPENSANDBOX_HOST_STAGING_ROOT`. The API and provider need access to the same staging files. Compose maps that directory to `/sandbox-selected` inside the application. Enable execution only on an installation with the bounded runtime storage and privately reachable management and execution ports.
+
+With the provider running, set `SANDBOX_ENABLED=true` in `.env`. Start the stack and run the acceptance check from the chatbot checkout.
+
+```bash
+./juena up
+./juena sandbox-test
+```
+
+The second command uses the application image and settings of the running development stack. It creates a disposable conversation, exercises both analysis paths and cleans up the generated files.
 
 For a standalone upstream SDK and LangChain adapter trial, use a dedicated local engine. The script starts a loopback service, calculates from a selected synthetic CSV, downloads the result, restarts the provider and interrupts a running command.
 

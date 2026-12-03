@@ -2022,7 +2022,7 @@ requires-dist = [
     { name = "httpx" },
     { name = "httpx-sse" },
     { name = "imagecodecs", marker = "extra == 'dev'", specifier = "==2025.3.30" },
-    { name = "juena-core", extras = ["ui", "mcp", "opensandbox", "pdf"], git = "https://github.com/neutron-simlab/juena-core.git?rev=538424779246efc60b9047e46656751f7f438cf0" },
+    { name = "juena-core", extras = ["ui", "mcp", "opensandbox", "pdf"], git = "https://github.com/neutron-simlab/juena-core.git?rev=fe44e3d61cc437e3c2f7ad73f9b30959ae2bf9d0" },
     { name = "juena-rag", extras = ["client"], git = "https://github.com/neutron-simlab/juena-rag.git?rev=db98edd752967a48ef49fd61f7ee53ad47bcc23c" },
     { name = "juena-rag", extras = ["serve", "ingest"], marker = "extra == 'services'", git = "https://github.com/neutron-simlab/juena-rag.git?rev=db98edd752967a48ef49fd61f7ee53ad47bcc23c" },
     { name = "langchain" },
@@ -2054,7 +2054,7 @@ provides-extras = ["services", "dev"]
 [[package]]
 name = "juena-core"
 version = "1.0.0"
-source = { git = "https://github.com/neutron-simlab/juena-core.git?rev=538424779246efc60b9047e46656751f7f438cf0#538424779246efc60b9047e46656751f7f438cf0" }
+source = { git = "https://github.com/neutron-simlab/juena-core.git?rev=fe44e3d61cc437e3c2f7ad73f9b30959ae2bf9d0#fe44e3d61cc437e3c2f7ad73f9b30959ae2bf9d0" }
 dependencies = [
     { name = "anyio" },
     { name = "deepagents" },

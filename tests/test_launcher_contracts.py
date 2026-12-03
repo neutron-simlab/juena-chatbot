@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -382,6 +383,53 @@ def test_development_up_can_use_already_built_images(tmp_path: Path):
     assert commands[0].endswith("config --quiet")
     up, = [command for command in commands if " up " in command]
     assert "--no-build" in up and "--build" not in up.split()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_development_up_requires_matching_opensandbox_settings(tmp_path: Path, configured):
+    env = _launcher(tmp_path)
+    env["SANDBOX_ENABLED"] = "True"
+    settings = {"OPENSANDBOX_API_KEY": "test-key-not-for-display"}
+    if configured:
+        settings.update(OPENSANDBOX_DOMAIN="provider:8091", OPENSANDBOX_IMAGE="science",
+                        OPENSANDBOX_HOST_STAGING_ROOT="/shared/selected")
+    service = {"environment": settings, "volumes": [
+        {"type": "bind", "source": "/shared/selected", "target": "/sandbox-selected"}
+    ]}
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"services": {"juena-chatbot": service}}))
+    docker = tmp_path / "bin/docker"
+    docker.write_text(docker.read_text() + f'case "$*" in *"config --format json") cat "{config}";; esac\n')
+    result = subprocess.run([str(tmp_path / "juena"), "up"], env=env, capture_output=True, text=True)
+    assert (result.returncode == 0) == configured, result.stderr
+    assert (" up " in (tmp_path / "commands").read_text()) == configured
+    assert "test-key-not-for-display" not in result.stderr + result.stdout
+    if not configured:
+        assert "OPENSANDBOX_DOMAIN" in result.stderr and "OPENSANDBOX_HOST_STAGING_ROOT" in result.stderr
+
+
+def test_sandbox_test_runs_in_development_application(tmp_path: Path):
+    env = _launcher(tmp_path)
+    result = subprocess.run([str(tmp_path / "juena"), "sandbox-test"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "commands").read_text().endswith(
+        "-f docker-compose.dev.yml exec -T juena-chatbot python -m juena.deployment.sandbox_check\n"
+    )
+
+
+def test_up_uses_database_port_and_credentials_from_dotenv(tmp_path: Path):
+    env = _launcher(tmp_path)
+    for key in ("POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_DB", "POSTGRES_PASSWORD"):
+        env.pop(key, None)
+    with (tmp_path / ".env").open("a") as dotenv:
+        dotenv.write("POSTGRES_PORT=15438\nPOSTGRES_USER=science\nPOSTGRES_DB=plots\nPOSTGRES_PASSWORD=fixture\n")
+    docker = tmp_path / "bin/docker"
+    docker.write_text(docker.read_text() + '''
+[ "$POSTGRES_PORT" = 15438 ] && [ "$POSTGRES_USER" = science ] &&
+[ "$POSTGRES_DB" = plots ] && [ "$POSTGRES_PASSWORD" = fixture ]
+''')
+    result = subprocess.run([str(tmp_path / "juena"), "up", "--no-build"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_prod_doctor_uses_running_app_without_rebuild_or_secret_dump(tmp_path: Path) -> None:

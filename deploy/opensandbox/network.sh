@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Executed by the system service before it opens any listeners.
 set -euo pipefail
+# The API's bridge belongs to host Docker. The parent systemd service uses
+# the rootless Podman socket only for OpenSandbox workloads.
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
 if ! docker network inspect juena-analysis >/dev/null 2>&1; then
     docker network create --internal --subnet=172.30.94.0/29 --gateway=172.30.94.1 \
         --opt com.docker.network.bridge.name=juena-analysis juena-analysis >/dev/null

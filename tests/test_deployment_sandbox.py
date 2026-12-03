@@ -26,6 +26,32 @@ setup_production_sandbox
     assert "with sudo" in result.stderr
 
 
+def test_network_hook_creates_bridge_on_host_docker(tmp_path):
+    log = tmp_path / "engine"
+    result = subprocess.run(["bash", "-eu", "-c", '''
+export DOCKER_HOST=unix:///run/user/1000/podman/podman.sock DOCKER_CONTEXT=workload
+export ENGINE_LOG="$2"
+docker() {
+    echo "$DOCKER_HOST ${DOCKER_CONTEXT-unset} $*" >> "$ENGINE_LOG"
+    if [[ $2 == inspect ]]; then
+        [[ $(wc -l < "$ENGINE_LOG") -gt 1 ]] || return 1
+        echo '[{"Internal":true,"Driver":"bridge","Options":{"com.docker.network.bridge.name":"juena-analysis"},"IPAM":{"Config":[{"Gateway":"172.30.94.1"}]}}]'
+    fi
+}
+nft() { if [[ $1 == -f ]]; then cat >/dev/null; fi; }
+id() { echo 1000; }
+(source "$1")
+[[ $DOCKER_HOST == unix:///run/user/1000/podman/podman.sock && $DOCKER_CONTEXT == workload ]]
+''', "test", str(ROOT / "deploy/opensandbox/network.sh"), str(log)], text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 3 and "network create" in calls[1]
+    assert all(call.startswith("unix:///var/run/docker.sock unset network ") for call in calls)
+    setup = HELPER.read_text()
+    assert "ExecStartPre=+$conf/network.sh" in setup
+    assert "Environment=DOCKER_HOST=unix:///run/user/$uid_num/podman/podman.sock" in setup
+
+
 def test_disabled_doctor_does_not_contact_provider():
     assert sandbox_report(SimpleNamespace(SANDBOX_ENABLED=False)) == {"enabled": False}
 

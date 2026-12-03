@@ -1,4 +1,4 @@
-"""Exercise the application provider and downloadable TIFF results on a disposable thread."""
+"""Exercise TIFF analysis and the software specialist's Write and Run tools."""
 
 import argparse
 import asyncio
@@ -6,9 +6,78 @@ import hashlib
 from io import BytesIO
 import json
 import shlex
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from PIL import Image
+
+
+async def check_plot(context, store):
+    """Write and execute through the real file tools and fetch both HTTP artifacts."""
+    import httpx
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+    from fastapi import FastAPI
+    from langchain_core.messages import AIMessage
+    from langgraph.graph import END, START, MessagesState, StateGraph
+    from langgraph.prebuilt import ToolNode
+
+    from juena_core.sandbox.runtime import build_sandbox_backend
+    from juena_core.server.agent.runtime_model_middleware import RuntimeModelContext
+    from juena_core.server.api.endpoints import build_api_router
+    from juena_core.server.identity import Principal
+
+    backend = build_sandbox_backend(repo_cache_root=None, skills_dir=None, has_skills=False)
+    tools = FilesystemMiddleware(backend=backend).tools
+    graph = StateGraph(MessagesState, context_schema=RuntimeModelContext)
+    graph.add_node("tools", ToolNode(tools))
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    agent = graph.compile()
+
+    path = "/workspace/outputs/sine_wave_plot.py"
+    script = """from math import sin
+from pathlib import Path
+from stat import S_IMODE
+import matplotlib.pyplot as plt
+
+assert S_IMODE(Path(__file__).stat().st_mode) == 0o600
+x = [i / 20 for i in range(126)]
+plt.plot(x, [sin(t) for t in x])
+plt.savefig(Path(__file__).with_suffix('.png'))
+"""
+    for name, args in (
+        ("write_file", {"file_path": path, "content": script}),
+        ("execute", {"command": shlex.join(["python", path])}),
+    ):
+        request = AIMessage(content="", tool_calls=[{"id": name, "name": name, "args": args}])
+        state = await agent.ainvoke({"messages": [request]}, context=context)
+        result = state["messages"][-1]
+        if result.status != "success":
+            raise RuntimeError(f"Plot {name} failed: {result.content}")
+        if name == "execute" and (result.artifact or {}).get("exit_code") != 0:
+            raise RuntimeError(f"Plot {name} failed: {result.content}")
+
+    # Exercise the normal owner-scoped HTTP handler inside the smoke process.
+    # The disposable identity and router are never installed on the serving API.
+    async def owner():
+        return Principal(id=UUID(context.user_id), issuer="smoke", subject="smoke", email=None, display_name=None)
+
+    router = FastAPI()
+    router.include_router(build_api_router(owner))
+    downloads = {}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=router), base_url="http://smoke") as client:
+        for ref in store.claim_for_message(context.user_id, context.thread_id):
+            response = await client.get(f"/artifacts/{ref['artifact_id']}")
+            response.raise_for_status()
+            downloads[ref["filename"]] = response.content
+    if set(downloads) != {"sine_wave_plot.py", "sine_wave_plot.png"}:
+        raise RuntimeError("Plot artifacts did not include the original script and PNG")
+    if downloads["sine_wave_plot.py"] != script.encode():
+        raise RuntimeError("Downloaded plot script differed from the script written by the specialist")
+    with Image.open(BytesIO(downloads["sine_wave_plot.png"])) as png:
+        png.load()
+        if png.format != "PNG" or all(lo == hi for lo, hi in png.convert("RGB").getextrema()):
+            raise RuntimeError("Expected a non-empty PNG plot")
+    print("OpenSandbox Write and Run passed: script mode 0600, exit code 0, script and PNG downloaded and decoded.")
 
 
 async def check_analysis():
@@ -26,7 +95,7 @@ async def check_analysis():
     from juena_core.sandbox.selection import snapshot
     from juena_core.server.run_control import RunControl
 
-    user, thread = f"smoke-{uuid4()}", str(uuid4())
+    user, thread = str(uuid4()), str(uuid4())
     control = RunControl(user_id=user, thread_id=thread)
     files = get_filesystem().for_thread(user, thread)
     store = get_artifact_store()
@@ -89,6 +158,7 @@ with socket.socket() as sock:
                 assert files.read(path, {}) == outputs[path.rsplit("/", 1)[1]]
         print("OpenSandbox TIFF comparison passed: selected read-only files, isolated execution, "
               "mean difference 5, three downloaded artifacts, source hashes preserved.")
+        await check_plot(context, store)
     finally:
         await asyncio.to_thread(run.close)
         store.delete_thread(user, thread)
