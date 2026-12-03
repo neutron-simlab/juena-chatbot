@@ -15,9 +15,7 @@ steering instruction; use the Stop button for deterministic cancellation.
 
 ## Release requirements
 
-The API, UI and sandbox worker must contain the same `juena-core` revision. The
-feature first ships in core `1c76ca1`, pinned in `pyproject.toml`; do not deploy
-this chatbot against an older core pin.
+The API and UI install the same pinned core revision. OpenSandbox owns execution lifecycle on its dedicated service.
 
 The API must run in a single process. Live controls are process-local and are
 pruned after an hour or when the terminal-run cache fills as new runs start. Applied messages
@@ -31,45 +29,9 @@ I/O without Streamlit calls, while a short fragment refresh renders events.
 Closing a session, switching conversations or logging out closes that connection
 and triggers the same cancellation cleanup on the API.
 
-## Migration and coordinated restart
+## Deployment
 
-Drain foreground replies and sandbox commands before changing versions. Do not
-run old and new sandbox workers concurrently. Back up the database using the
-normal deployment procedure. No database reset is required.
-
-For local development, stop the app and worker while retaining PostgreSQL:
-
-```sh
-./juena sandbox-stop
-docker compose -f docker-compose.yml -f docker-compose.dev.yml exec -T postgres \
-  sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < deploy/steering-and-stop.sql
-./juena up
-```
-
-For the standard VM deployment using `/etc/juena/juena.env`:
-
-```sh
-sudo ./juena prod down
-sudo docker compose -p juena-chatbot -f docker-compose.yml \
-  --env-file /etc/juena/juena.env up -d postgres
-sudo docker compose -p juena-chatbot -f docker-compose.yml \
-  --env-file /etc/juena/juena.env exec -T postgres \
-  sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < deploy/steering-and-stop.sql
-sudo ./juena prod up
-```
-
-Use the deployment's actual environment file if it differs from this default.
-The production launcher stops the dedicated worker and imports the running app's
-exact image before restarting it. Retain that existing flow.
-
-The migration adds nullable `sandbox_jobs.run_id`, a default-false
-`cancel_requested` flag, and an index. It is safe to apply repeatedly and does
-not change existing results. Queued cancellation becomes terminal immediately;
-running cancellation retains capacity and workspace protection until the worker
-removes its container. Late results cannot overwrite cancellation or attach
-artifacts. Worker recovery preserves cancellation requests.
+Drain foreground replies before changing versions and back up the database. The API creates the additive OpenSandbox admission table. Follow the [provider installation and rollback procedure](SANDBOX.md).
 
 ## Acceptance and diagnostics
 
@@ -77,10 +39,7 @@ After deployment, use a fresh authenticated browser session to start a research
 reply, submit a narrowing instruction while it runs, and confirm one final answer
 reflects the correction. Repeat with Stop during model/tool waiting and with a
 running sandbox command delegated to the software specialist. Before Stop,
-confirm `sandbox_jobs.run_id` matches the foreground run ID. After Stop, confirm
-the job is `cancelled`, `cancel_requested` is true, the owned container is gone,
-and the next prompt works. A direct backend check does not cover this delegation
-boundary. Also exercise clarification/approval resume,
+confirm `opensandbox_runs.run_id` matches the foreground run ID. After Stop, confirm the provider environment and its admission are gone and the next prompt works. Also exercise clarification/approval resume,
 ordinary uploads, and artifacts. The local Podman test does not replace VM acceptance.
 
 Inspect logs by run ID and instruction ID. Control logs report acceptance,

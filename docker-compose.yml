@@ -50,9 +50,6 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in your env file (see env.example)}
     volumes:
       - chatbot-postgres:/var/lib/postgresql/data
-    # The host worker is the only non-container database client.
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     mem_limit: 512m
     networks:
       - chatbot-network
@@ -78,8 +75,9 @@ services:
       - chatbot-artifacts:/data/artifacts
       - chatbot-audit:/data/audit
       # Persistent conversation files, also used when execution is disabled.
-      # API and worker must share this storage and its filesystem locks.
       - ${SANDBOX_WORKSPACE_HOST_ROOT:-./.sandbox/workspaces}:/sandbox-workspaces
+      # Only selected copies are shared with the OpenSandbox service.
+      - ${OPENSANDBOX_HOST_STAGING_ROOT:-./.sandbox/selected}:/sandbox-selected
     environment:
       # Server configuration
       - SERVER_HOST=0.0.0.0
@@ -105,18 +103,19 @@ services:
       - CONTEXT7_MCP_URL=${CONTEXT7_MCP_URL:-https://mcp.context7.com/mcp}
       - CONTEXT7_TIMEOUT_SECONDS=${CONTEXT7_TIMEOUT_SECONDS:-30}
 
-      # Optional host-side rootless-Podman worker. No container socket is mounted
-      # into this application container; the sandbox_jobs table is the only channel.
+      # Only the API connects to the private OpenSandbox service.
       - SANDBOX_ENABLED=${SANDBOX_ENABLED:-false}
       - SANDBOX_IDENTITY_SECRET=${SANDBOX_IDENTITY_SECRET:-}
       - SANDBOX_WORKSPACE_ROOT=/sandbox-workspaces
-      # Must match the worker's own SANDBOX_CONCURRENCY: this is what the API
-      # admits before it reports the sandbox busy.
+      - OPENSANDBOX_DOMAIN=${OPENSANDBOX_DOMAIN:-}
+      - OPENSANDBOX_API_KEY=${OPENSANDBOX_API_KEY:-}
+      - OPENSANDBOX_IMAGE=${OPENSANDBOX_IMAGE:-}
+      - OPENSANDBOX_HOST_STAGING_ROOT=${OPENSANDBOX_HOST_STAGING_ROOT:-/var/lib/juena-opensandbox/runtime/selected}
+      - OPENSANDBOX_PROTOCOL=${OPENSANDBOX_PROTOCOL:-http}
       - SANDBOX_CONCURRENCY=${SANDBOX_CONCURRENCY:-1}
       - SANDBOX_EXECUTION_TIMEOUT_SECONDS=${SANDBOX_EXECUTION_TIMEOUT_SECONDS:-600}
       - SANDBOX_MAX_OUTPUT_BYTES=${SANDBOX_MAX_OUTPUT_BYTES:-100000}
-      # The API puts these values in the approval card and uses the workspace
-      # bounds locally; the host worker must receive the same environment.
+      # Per-workload compute limits and the verified runtime storage budget.
       - SANDBOX_CPU_LIMIT=${SANDBOX_CPU_LIMIT:-1}
       - SANDBOX_MEMORY_LIMIT=${SANDBOX_MEMORY_LIMIT:-1g}
       - SANDBOX_WORKSPACE_LIMIT_BYTES=${SANDBOX_WORKSPACE_LIMIT_BYTES:-5368709120}

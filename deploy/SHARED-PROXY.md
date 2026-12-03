@@ -108,7 +108,7 @@ running. Switching from metadata-only routing recreates it. The running
 container's Compose labels identify its current configuration selection; the
 launcher refuses an unrecognized selection instead of guessing how to restore it.
 
-`sudo ./juena prod down` stops the sandbox worker before JüNA's database and
+`sudo ./juena prod down` stops JüNA's database and
 keeps its data volumes. The shared gateway and other application keep running;
 JüNA's hostname may return an upstream error while JüNA is stopped. Resume with
 `sudo ./juena prod up`. A whole-host shutdown affects every hosted service.

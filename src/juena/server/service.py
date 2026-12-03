@@ -17,11 +17,7 @@ from juena_core.filesystem import get_filesystem
 from juena_core.log import get_logger
 from juena_core.pdf import DoclingPdfConverter, PdfSettings
 from juena_core.sandbox.approvals import SandboxResumeInput, register_sandbox_interrupt
-from juena_core.sandbox.runtime import (
-    delete_runtime_workspace,
-    sandbox_lifespan,
-    stage_runtime_inputs,
-)
+from juena_core.sandbox.runtime import sandbox_lifespan
 from juena_core.server.chat.pdf_conversion import PdfConversion
 from juena_core.server.service import StreamPolicy, ThreadWorkspace, create_app
 
@@ -110,13 +106,7 @@ app = create_app(
     # Core's clarification arm plus the sandbox approval arm; the union exists
     # because `/resume` must accept exactly the kinds this deployment raises.
     resume_input=SandboxResumeInput,
-    # Graph state is enough for a model reading `/inputs` through a file tool.
-    # It is not enough for a container process that opens them, so the same
-    # files are copied into the thread's sandbox mount.
-    workspace=ThreadWorkspace(
-        stage=stage_runtime_inputs,
-        delete=delete_runtime_workspace,
-    ),
+    workspace=ThreadWorkspace(analysis=global_config.SANDBOX_ENABLED),
     # Without the allowlist the sandbox's status events stop reaching the UI;
     # without the silent tool, `execute` stdout reaches the transcript whenever
     # tool payloads are switched on. The labels word this deployment's own
@@ -131,7 +121,7 @@ app = create_app(
     # put in an objective, not what to do.
     closing_note=(
         "Conversation files are shared under `/workspace`; uploads are in `/workspace/uploads`. "
-        "Pasted material is under `/inputs`. No attachment or pin is needed. Name "
+        "Execution can open only this turn’s uploads and files selected for analysis. Name "
         "the paths a specialist needs in the objective you send it."
     ),
     title="juena",

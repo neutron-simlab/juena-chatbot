@@ -145,6 +145,7 @@ with files_column, st.container(key=FILES_PANEL_KEY):
         api_url=global_config.JUENA_PUBLIC_URL,
         thread_id=st.session_state.thread_id,
         session_scope=st.session_state.filesystem_session_scope,
+        analysis=global_config.SANDBOX_ENABLED,
         refresh_generation=st.session_state.get("filesystem_refresh", {}).get(st.session_state.thread_id, 0),
     )
 with chat_column:

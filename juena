@@ -62,12 +62,6 @@ UI_PORT="${UI_PORT:-9501}"
 
 POSTGRES_VOLUME="${COMPOSE_PROJECT_NAME:-juena-chatbot}-postgres"
 
-# Runtime files for the host-side rootless-Podman worker.
-SANDBOX_RUNTIME_DIR="${SANDBOX_RUNTIME_DIR:-$REPO_ROOT/.sandbox}"
-SANDBOX_WORKER_PID_FILE="$SANDBOX_RUNTIME_DIR/worker.pid"
-SANDBOX_WORKER_LOG_FILE="$SANDBOX_RUNTIME_DIR/worker.log"
-SANDBOX_WORKER_LIMITS_FILE="$SANDBOX_RUNTIME_DIR/worker-limits.env"
-
 if [ -t 1 ]; then CYAN=$'\033[36m'; DIM=$'\033[2m'; RESET=$'\033[0m'
 else CYAN=""; DIM=""; RESET=""; fi
 
@@ -123,7 +117,7 @@ configure_development_environment() {
     export POSTGRES_DB="$(environment_value POSTGRES_DB juena)"
     export POSTGRES_PORT="$(environment_value POSTGRES_PORT 5432)"
     export RAG_POSTGRES_PASSWORD="$(environment_value RAG_POSTGRES_PASSWORD juena-rag-development-only)"
-    export SANDBOX_ENABLED="$(environment_value SANDBOX_ENABLED true)"
+    export SANDBOX_ENABLED="$(environment_value SANDBOX_ENABLED false)"
     POSTGRES_VOLUME="$(environment_value COMPOSE_PROJECT_NAME juena-chatbot)-postgres"
 
     # Validated here, before any Compose command can run. These two reach both SQL
@@ -137,7 +131,6 @@ configure_development_environment() {
     export SANDBOX_IDENTITY_SECRET="$(environment_value SANDBOX_IDENTITY_SECRET juena-local-sandbox-identity-secret-development)"
     export SANDBOX_WORKSPACE_HOST_ROOT="$(environment_value SANDBOX_WORKSPACE_HOST_ROOT ./.sandbox/workspaces)"
     export SANDBOX_CONCURRENCY="$(environment_value SANDBOX_CONCURRENCY 1)"
-    export SANDBOX_WORKER_DATABASE_URL="$(environment_value SANDBOX_WORKER_DATABASE_URL "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}")"
     if [ -n "$TEST_DATABASE_URL_OVERRIDE" ]; then
         # Someone else's database. Used as given, never created or dropped.
         TEST_DATABASE_URL="$TEST_DATABASE_URL_OVERRIDE"
@@ -230,197 +223,9 @@ cmd_ui() { ## Run the Streamlit UI natively on :9501
         --server.address=0.0.0.0 "$@"
 }
 
-sandbox_podman_uri() { ## Resolve the Podman API socket for this host
-    # On macOS Podman runs inside a virtual machine, so its socket is not at the
-    # standard Linux path; ask the machine where it published one. `podman info`
-    # already reports the right path on both platforms when it is available.
-    local socket
-    socket="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null)"
-    if [ "$(uname -s)" = "Darwin" ]; then
-        socket="$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null)"
-    fi
-    [ -n "$socket" ] || return 1
-    case "$socket" in
-        unix://*) printf '%s\n' "$socket" ;;
-        *) printf 'unix://%s\n' "$socket" ;;
-    esac
-}
-
-configure_sandbox() {
-    local workspace_root
-    command -v podman >/dev/null 2>&1 || die "Podman is required for sandbox execution."
-    if ! podman info >/dev/null 2>&1; then
-        if [ "$(uname -s)" = "Darwin" ]; then
-            echo "Starting the rootless Podman machine..."
-            podman machine start >/dev/null
-        else
-            die "Rootless Podman is unavailable for the current user."
-        fi
-    fi
-    podman info >/dev/null 2>&1 || die "Rootless Podman did not become ready."
-
-    export SANDBOX_PODMAN_URI="${SANDBOX_PODMAN_URI:-$(sandbox_podman_uri)}"
-    [ -n "$SANDBOX_PODMAN_URI" ] || die "Could not determine the Podman socket path."
-    export SANDBOX_IMAGE="${SANDBOX_IMAGE:-juena-sandbox:latest}"
-    workspace_root="${SANDBOX_WORKSPACE_HOST_ROOT:-$(dotenv_value SANDBOX_WORKSPACE_HOST_ROOT)}"
-    workspace_root="${workspace_root:-$SANDBOX_RUNTIME_DIR/workspaces}"
-    case "$workspace_root" in
-        /*) export SANDBOX_WORKSPACE_ROOT="$workspace_root" ;;
-        *) export SANDBOX_WORKSPACE_ROOT="$REPO_ROOT/$workspace_root" ;;
-    esac
-    export DATABASE_URL="${SANDBOX_WORKER_DATABASE_URL:-$(dotenv_value SANDBOX_WORKER_DATABASE_URL)}"
-    # Export one set for both consumers: Compose passes these to the API, and
-    # the host worker inherits them below. An approval card must describe the
-    # limits the worker will actually enforce.
-    export SANDBOX_CPU_LIMIT="$(environment_value SANDBOX_CPU_LIMIT 1)"
-    export SANDBOX_MEMORY_LIMIT="$(environment_value SANDBOX_MEMORY_LIMIT 1g)"
-    export SANDBOX_WORKSPACE_LIMIT_BYTES="$(environment_value SANDBOX_WORKSPACE_LIMIT_BYTES 5368709120)"
-    export SANDBOX_IDLE_TTL_SECONDS="$(environment_value SANDBOX_IDLE_TTL_SECONDS 86400)"
-    [ -n "$DATABASE_URL" ] || die "SANDBOX_WORKER_DATABASE_URL is missing from .env"
-    mkdir -p "$SANDBOX_WORKSPACE_ROOT"
-    # setgid so that files JüNA writes as root still inherit the worker's group,
-    # which is what lets the worker and the sandbox container manage them.
-    chmod 2770 "$SANDBOX_WORKSPACE_ROOT"
-}
-
-# Both host-side processes are tracked the same way, so the "is it alive" and
-# "stop it" rules live here once. A pid file naming a process that has since
-# exited reads as stopped, which is what makes a machine that was rebooted
-# mid-run recover by simply starting it again.
-pid_file_is_running() {
-    local pid_file="$1"
-    [ -f "$pid_file" ] || return 1
-    local pid
-    read -r pid < "$pid_file" || return 1
-    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
-}
-
-stop_pid_file() {
-    local pid_file="$1"
-    local name="$2"
-    if ! pid_file_is_running "$pid_file"; then
-        rm -f "$pid_file"
-        return
-    fi
-    local pid
-    read -r pid < "$pid_file"
-    kill "$pid"
-    local attempt
-    for attempt in {1..50}; do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill -0 "$pid" 2>/dev/null && die "$name did not stop (pid $pid)"
-    rm -f "$pid_file"
-}
-
-worker_is_running() { pid_file_is_running "$SANDBOX_WORKER_PID_FILE"; }
-
-start_sandbox_worker() {
-    mkdir -p "$SANDBOX_RUNTIME_DIR"
-    if worker_is_running; then
-        return
-    fi
-    rm -f "$SANDBOX_WORKER_PID_FILE"
-
-    # A new session keeps terminal/IDE process-group cleanup from stopping the
-    # worker after this short-lived launcher exits. nohup only ignores SIGHUP.
-    PYTHONDONTWRITEBYTECODE=1 python3 - "$SANDBOX_WORKER_LOG_FILE" > "$SANDBOX_WORKER_PID_FILE" <<'PY'
-import subprocess
-import sys
-
-with open(sys.argv[1], "wb") as log:
-    worker = subprocess.Popen(
-        ["uv", "run", "python", "-m", "juena_core.sandbox.worker"],
-        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-print(worker.pid)
-PY
-
-    local attempt
-    for attempt in {1..30}; do
-        if worker_is_running; then
-            sleep 1
-            worker_is_running || break
-            # Record only non-secret limits. A later `juena up` may find this
-            # worker already alive; comparing against the current shell would
-            # then prove what a *new* worker would inherit, not what this one
-            # actually started with.
-            : > "$SANDBOX_WORKER_LIMITS_FILE"
-            for key in SANDBOX_CONCURRENCY SANDBOX_CPU_LIMIT SANDBOX_MEMORY_LIMIT \
-                       SANDBOX_WORKSPACE_LIMIT_BYTES SANDBOX_IDLE_TTL_SECONDS; do
-                printf '%s=%s\n' "$key" "${!key:-}" >> "$SANDBOX_WORKER_LIMITS_FILE"
-            done
-            return
-        fi
-        sleep 0.1
-    done
-    tail -n 30 "$SANDBOX_WORKER_LOG_FILE" >&2 || true
-    die "sandbox worker failed to start; see $SANDBOX_WORKER_LOG_FILE"
-}
-
-stop_sandbox_worker() {
-    stop_pid_file "$SANDBOX_WORKER_PID_FILE" "sandbox worker"
-    rm -f "$SANDBOX_WORKER_LIMITS_FILE"
-}
-
-prepare_sandbox() {
-    configure_sandbox
-    podman build -t "$SANDBOX_IMAGE" -f deploy/sandbox/Dockerfile .
-}
-
-verify_sandbox_limits_agree() {
-    # The API puts these numbers on the approval card and admits jobs against
-    # them; the host worker is what Podman actually enforces. They are one
-    # exported set, so a difference here means a value stopped being passed
-    # through -- which is exactly how the card came to promise 2 vCPU / 4 GB
-    # while the worker ran 1 vCPU / 2 GB, silently, for as long as nobody
-    # compared them.
-    local key api worker mismatch=0
-    for key in SANDBOX_CONCURRENCY SANDBOX_CPU_LIMIT SANDBOX_MEMORY_LIMIT \
-               SANDBOX_WORKSPACE_LIMIT_BYTES SANDBOX_IDLE_TTL_SECONDS; do
-        # `exec` into a restarting container prints nothing and still exits 0,
-        # so an empty answer is reported as unreadable rather than as a value.
-        # Both being empty must never read as agreement.
-        api="$("${COMPOSE_DEV[@]}" exec -T juena-chatbot printenv "$key" 2>/dev/null | tr -d '\r')"
-        worker="$(awk -v key="$key" 'index($0, key "=") == 1 {sub(/^[^=]*=/, ""); print; exit}' "$SANDBOX_WORKER_LIMITS_FILE" 2>/dev/null || true)"
-        if [ -z "$api" ]; then
-            echo "  $key: unreadable in the API container (is it running?), worker '$worker'" >&2
-            mismatch=1
-        elif [ -z "$worker" ]; then
-            echo "  $key: API '$api', unreadable for the running worker" >&2
-            mismatch=1
-        elif [ "$api" != "$worker" ]; then
-            echo "  $key: API '$api', worker '$worker'" >&2
-            mismatch=1
-        fi
-    done
-    [ "$mismatch" -eq 0 ] || die "sandbox limits disagree between the API and the running worker (see above). Stop the old worker with 'juena sandbox-stop', then run 'juena up' again after correcting the environment."
-}
-
-wait_for_sandbox_stack() {
-    local attempt
-    for attempt in {1..90}; do
-        if "${COMPOSE_DEV[@]}" exec -T postgres psql \
-            -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc \
-            "SELECT to_regclass('public.sandbox_jobs') IS NOT NULL" 2>/dev/null \
-            | grep -qx t \
-            && "${COMPOSE_DEV[@]}" exec -T juena-chatbot curl -fsS \
-            http://127.0.0.1:8080/health >/dev/null 2>&1; then
-            return
-        fi
-        sleep 1
-    done
-    die "JüNA or the sandbox_jobs table did not become ready; inspect 'juena logs'"
-}
-
-cmd_sandbox_stop() { ## Stop JüNA and the worker but leave PostgreSQL running
+cmd_sandbox_stop() { ## Stop the local application and leave PostgreSQL running
     require_env
-    stop_sandbox_worker
     "${COMPOSE_DEV[@]}" stop juena-chatbot
-    echo "JüNA and the sandbox worker stopped. PostgreSQL is still running."
-    echo "Use 'juena postgres-down' to stop PostgreSQL too."
 }
 
 cmd_bootstrap() { ## Clone/refresh repositories at the commits juena-rag indexed
@@ -607,17 +412,8 @@ cmd_up() { ## Start the full development stack (build if needed)
     for arg in "$@"; do
         if [ "$arg" = --no-build ]; then build_option=--no-build; fi
     done
-    if [ "$SANDBOX_ENABLED" = true ]; then
-        if [ "$build_option" = --build ]; then prepare_sandbox
-        else configure_sandbox; fi
-    fi
     if [ "$(environment_value LANGFUSE_TRACING false)" = true ]; then ensure_tracing_network; fi
     "${COMPOSE_DEV[@]}" up "$build_option" -d --wait --wait-timeout 900 --remove-orphans "$@"
-    if [ "$SANDBOX_ENABLED" = true ]; then
-        wait_for_sandbox_stack
-        start_sandbox_worker
-        verify_sandbox_limits_agree
-    fi
     report_langfuse_reachability
     echo "UI      http://localhost:${UI_PORT}"
     echo "API     http://localhost:${API_PORT}"
@@ -626,7 +422,6 @@ cmd_up() { ## Start the full development stack (build if needed)
 
 cmd_down() { ## Stop the development stack, keeping volumes
     require_env
-    stop_sandbox_worker
     "${COMPOSE_DEV[@]}" down "$@"
 }
 
@@ -637,22 +432,12 @@ cmd_build() { ## Rebuild the image without starting anything
 
 cmd_logs() { ## Follow application logs (bootstrap progress appears here)
     require_env
-    if [ -f "$SANDBOX_WORKER_LOG_FILE" ]; then
-        echo "Recent sandbox worker log ($SANDBOX_WORKER_LOG_FILE):"
-        tail -n 30 "$SANDBOX_WORKER_LOG_FILE"
-        echo
-    fi
     "${COMPOSE_DEV[@]}" logs -f juena-chatbot "$@"
 }
 
 cmd_ps() { ## Show development stack status
     require_env
     "${COMPOSE_DEV[@]}" ps "$@"
-    if worker_is_running; then
-        echo "sandbox-worker: running (pid $(<"$SANDBOX_WORKER_PID_FILE"))"
-    else
-        echo "sandbox-worker: stopped"
-    fi
 
 }
 
@@ -732,6 +517,9 @@ configure_production_compose() {
     # Ask Compose to parse quoting and precedence without sourcing shell code.
     PROD_SETTINGS="$("${COMPOSE_PROD[@]}" config --environment)" \
         || die "invalid production Compose configuration"
+    if [ "$(production_setting OPENSANDBOX_DOMAIN)" = "172.30.94.1:8091" ]; then
+        COMPOSE_PROD+=(-f deploy/opensandbox/compose.yml)
+    fi
     if [ "$(production_setting LANGFUSE_TRACING false)" = true ]; then
         COMPOSE_PROD+=(-f docker-compose.tracing.yml)
     fi
@@ -915,13 +703,23 @@ cmd_prod_reset_chat() { ## DESTROYS chat database, then deploys this checkout. N
     if [ "$PROD_PROXY_MODE" = shared ]; then configure_shared_gateway; fi
     source "$REPO_ROOT/deploy/sandbox-production.sh"
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
-        production_worker_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
+        production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
     fi
     # Build and check the database before interrupting the current application.
     "${COMPOSE_PROD[@]}" build juena-chatbot
     "${COMPOSE_PROD[@]}" exec -T postgres pg_isready -U "$owner" -d "$database"
-    production_worker_stop
     "${COMPOSE_PROD[@]}" stop juena-chatbot
+    # With the API stopped, admission cannot race removal of the recovery journal.
+    # Start the serving image again if it needs to reconcile a previous run.
+    if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
+        if ! "${COMPOSE_PROD[@]}" exec -T postgres psql -U "$owner" -d "$database" -v ON_ERROR_STOP=1 -c \
+            "DO \$\$ BEGIN IF to_regclass('opensandbox_runs') IS NOT NULL THEN
+                 IF EXISTS (SELECT 1 FROM opensandbox_runs) THEN RAISE EXCEPTION 'Analysis cleanup pending'; END IF;
+             END IF; END \$\$"; then
+            "${COMPOSE_PROD[@]}" start juena-chatbot
+            die "database preserved; wait for sandbox cleanup before retrying reset-chat"
+        fi
+    fi
     "${COMPOSE_PROD[@]}" exec -T postgres dropdb --username="$owner" --maintenance-db=postgres --if-exists --force "$database"
     "${COMPOSE_PROD[@]}" exec -T postgres createdb --username="$owner" --owner="$owner" "$database"
     echo "Chat database reset. Deploying fresh schema; sign in again and add your personal keys."
@@ -954,9 +752,8 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
     fi
     source "$REPO_ROOT/deploy/sandbox-production.sh"
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
-        production_worker_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
+        production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
     fi
-    production_worker_stop
     echo "Deploying from $REPO_ROOT ($PROD_PROXY_MODE proxy; $PROD_ENV_FILE)"
     if [ "$PROD_PROXY_MODE" = shared ]; then
         "${COMPOSE_PROD[@]}" up -d --build --wait --wait-timeout 900 juena-chatbot \
@@ -967,7 +764,7 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
         "${COMPOSE_PROD[@]}" up -d --build --wait --wait-timeout 900 "$@"
     fi
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
-        production_worker_start
+        production_sandbox_check
     fi
     echo "JüNA  $(production_setting JUENA_PUBLIC_URL)"
 }
@@ -975,7 +772,6 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
 cmd_prod_down() { ## Stop the server Compose project, retaining its volumes
     configure_production_compose
     source "$REPO_ROOT/deploy/sandbox-production.sh"
-    production_worker_stop
     "${COMPOSE_PROD[@]}" down "$@"
 }
 
@@ -1001,28 +797,30 @@ cmd_prod_health() { ## Check public HTTPS API and UI health
 
 cmd_prod_doctor() { ## Report live RAG contents and sandbox readiness without secrets
     configure_production_compose
-    if command -v podman >/dev/null 2>&1; then podman --version
-    else echo "Host: Podman is not installed"; fi
-    if id juena-sandbox >/dev/null 2>&1; then echo "Host: juena-sandbox account exists"
-    else echo "Host: juena-sandbox account is not installed"; fi
+    if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
+        source "$REPO_ROOT/deploy/sandbox-production.sh"
+        production_sandbox_installed || die "OpenSandbox service unavailable; see prod sandbox-setup"
+        analysis_user podman info --format 'OCI runtime {{.Host.OCIRuntime.Name}}, rootless {{.Host.Security.Rootless}}'
+        analysis_user podman image inspect --format 'Scientific image {{.Id}}' "$(production_setting OPENSANDBOX_IMAGE)"
+    fi
     "${COMPOSE_PROD[@]}" exec -T juena-chatbot python - < "$REPO_ROOT/src/juena/deployment/doctor.py"
 }
 
-cmd_prod_sandbox_setup() { ## Install rootless execution, verify a PNG job, then enable it
+cmd_prod_sandbox_setup() { ## Install the private OpenSandbox service and verify selected-file analysis
     configure_production_compose
     source "$REPO_ROOT/deploy/sandbox-production.sh"
     setup_production_sandbox
 }
 
-cmd_prod_sandbox_test() { ## Run a disposable plotting job through the real worker
+cmd_prod_sandbox_test() { ## Run a disposable TIFF comparison and download its results
     configure_production_compose
     source "$REPO_ROOT/deploy/sandbox-production.sh"
     production_sandbox_check
 }
 
-cmd_prod_sandbox_logs() { ## Show the dedicated sandbox worker's journal
+cmd_prod_sandbox_logs() { ## Show the OpenSandbox service journal
     source "$REPO_ROOT/deploy/sandbox-production.sh"
-    production_worker_user journalctl --user -u juena-sandbox-worker.service --no-pager --full -n 100 "$@"
+    journalctl -u juena-opensandbox.service --no-pager --full -n 100 "$@"
 }
 
 cmd_prod_repos_ingest() { ## Ingest with the server environment, then re-pin running clones

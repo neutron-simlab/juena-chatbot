@@ -1,0 +1,5 @@
+services:
+  juena-chatbot:
+    networks:
+      analysis-service:
+        ipv4_address: 172.30.94.3

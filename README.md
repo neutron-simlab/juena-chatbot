@@ -48,7 +48,7 @@ are optional. See [personal API keys](deploy/PERSONAL-API-KEYS.md) for the steps
 Try a question such as “How do I fit a sphere model with jscatter?” or upload
 a data file and describe the plot you need. Repository questions require the
 administrator to have indexed the relevant repositories; code execution requires
-the optional worker to be enabled.
+OpenSandbox to be enabled. Upload the files for your analysis or choose **Use in analysis** in the Files panel. Your originals are read-only during computation.
 
 **To run a development copy**, follow [Local development](deploy/LOCAL-DEVELOPMENT.md).
 It covers macOS, Linux, and Windows through WSL, including the required tools,
@@ -114,7 +114,7 @@ sharing a change with your collaborators.
 | [Repository maintenance](HOW-TO-ADD-REPO.md) | Add knowledge sources and keep them searchable |
 | [Detector files](deploy/DETECTOR-FILES.md) | Work with TIFF, DAT, and PDF files |
 | [Steering and Stop](deploy/STEERING-AND-STOP.md) | Adjust or stop an answer while it is running |
-| [Sandbox](deploy/SANDBOX.md) | Set up the optional code-execution worker |
+| [Sandbox](deploy/SANDBOX.md) | Set up the OpenSandbox analysis service |
 | [iffLogin setup](deploy/SAML-IFFLOGIN.md) | Configure institutional sign-in |
 | [Shared gateway](deploy/SHARED-PROXY.md) | Host JüNA alongside eLabFTW |
 | [Tracing](deploy/LANGFUSE.md) | Inspect runs during development |

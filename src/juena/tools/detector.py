@@ -1,4 +1,4 @@
-"""Structured detector analysis through the existing isolated execution worker."""
+"""Structured detector analysis through the run-owned analysis environment."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pydantic import Field
 
 from juena_core.runtime_context import _context_value
 from juena_core.sandbox.evidence import capture_sandbox_execution
-from juena_core.sandbox.runtime import RuntimePodmanSandboxBackend, sandbox_enabled
+from juena_core.sandbox.runtime import runtime_sandbox_backend, sandbox_enabled
 from juena_core.filesystem.storage import assert_safe_path
 from juena_core.schema.interrupts import ExecutionEvidence
 from juena_core.server.agent.runtime_model_middleware import RuntimeModelContext
@@ -37,7 +37,7 @@ async def analyze_tiff(
     calculating second minus first. Statistics retain raw zero/negative values;
     scale affects previews only. Read the TIFF skill for scientific conventions.
 
-    Runs automatically in the isolated worker and delivers one PNG, a JSON report,
+    Runs automatically in the isolated analysis environment and delivers one PNG, a JSON report,
     and a reproduction script. Use its returned numerical evidence; do not generate
     scripts, read TIFF bytes with text tools, or re-read collected outputs.
     """
@@ -57,7 +57,7 @@ async def analyze_tiff(
         json.dumps(payload),
     ])
     with capture_sandbox_execution(run_id) as events:
-        result = await RuntimePodmanSandboxBackend().aexecute(command)
+        result = await runtime_sandbox_backend().aexecute(command)
     if not events:
         events = [ExecutionEvidence(graph_run_id=run_id, command=command, status="tool_error", exit_code=None)]
     return Command(update={

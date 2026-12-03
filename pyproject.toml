@@ -9,9 +9,9 @@ readme = "README.md"
 requires-python = ">=3.11, <4.0"
 dependencies = [
     # The shared infrastructure: server, agent kit, persistence, client, the
-    # Streamlit shell and the optional Podman sandbox. It also owns the
+    # Streamlit shell and the OpenSandbox client. It also owns the
     # LangChain-family version bounds validated together in juena-core's CP0b.
-    "juena-core[ui,mcp,sandbox,pdf]",
+    "juena-core[ui,mcp,opensandbox,pdf]",
     # Docling's model runtime, from core's `pdf` extra. Listed here only so the
     # sources below can install the CPU builds on Linux; core's Docling bounds
     # choose the versions.
@@ -68,7 +68,7 @@ build-backend = "hatchling.build"
 
 # Immutable revisions; publish new core commits before remote builds.
 [tool.uv.sources]
-juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "78361a4615a2d203d536b23a278ea0a31a78e5df" }
+juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "538424779246efc60b9047e46656751f7f438cf0" }
 # PyPI's Linux torch wheels bundle CUDA (several GB); the server runs on CPU.
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

@@ -53,12 +53,7 @@ DECISION_STATUS = {
 
 
 def _sandbox_limits_caption(limits: Any) -> str:
-    """Describe what the approved command will and will not be able to do.
-
-    Every clause is a fact about this deployment's Podman sandbox (`network:
-    none` and the CPU and memory limits the worker enforces), so the
-    application says it, not core.
-    """
+    """Render the limits for a saved command approval from an earlier release."""
 
     limits = limits or {}
     return " · ".join(
@@ -256,6 +251,12 @@ def render_chat_interface() -> None:
     # next message in a row under it.
     with st.container(key=COMPOSER_KEY):
         submission = st.chat_input(**_chat_input_kwargs())
+        selection = st.session_state.get("analysis_selection", {}).get(st.session_state.thread_id, {})
+        if selection:
+            retained = st.multiselect("Files available to analysis", list(selection), default=list(selection),
+                                      disabled=running, key=f"analysis-{st.session_state.thread_id}-" + "|".join(selection))
+            for path in set(selection).difference(retained):
+                del selection[path]
         render_composer_tools(disabled=running)
     if st.session_state.client and not st.session_state.messages:
         starter_prompt = render_starter_topics()

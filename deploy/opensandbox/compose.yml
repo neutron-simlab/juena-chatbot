@@ -1,0 +1,11 @@
+services:
+  juena-chatbot:
+    networks:
+      chatbot-network: {}
+      analysis-service:
+        ipv4_address: 172.30.94.2
+
+networks:
+  analysis-service:
+    external: true
+    name: juena-analysis

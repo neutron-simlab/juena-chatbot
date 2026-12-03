@@ -1,134 +1,115 @@
-"""Create the optional queue or prove a real worker can return a PNG.
-
-The launcher pipes this file into the running app. Smoke tests use a disposable
-workspace, never an existing conversation, and retain failed results for diagnosis.
-"""
+"""Exercise the application provider and downloadable TIFF results on a disposable thread."""
 
 import argparse
-import time
+import asyncio
+import hashlib
+from io import BytesIO
+import json
+import shlex
 from uuid import uuid4
 
-PLOT_SCRIPT = '''
-import os
-import socket
+from PIL import Image
+
+
+async def check_analysis():
+    from langchain_core.messages import AIMessage
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.prebuilt import ToolNode
+
+    from juena.tools.detector import analyze_tiff
+    from juena_core.agents.specialist_outcome import SpecialistOutcomeState
+    from juena_core.artifacts import get_artifact_store
+    from juena_core.filesystem.service import get_filesystem
+    from juena_core.server.agent.runtime_model_middleware import RuntimeModelContext
+    from juena_core.sandbox.opensandbox_backend import OpenSandboxBackend
+    from juena_core.sandbox.opensandbox_run import OpenSandboxRun
+    from juena_core.sandbox.selection import snapshot
+    from juena_core.server.run_control import RunControl
+
+    user, thread = f"smoke-{uuid4()}", str(uuid4())
+    control = RunControl(user_id=user, thread_id=thread)
+    files = get_filesystem().for_thread(user, thread)
+    store = get_artifact_store()
+    selected = []
+    with files.guard():
+        files.ensure()
+        for index, value in enumerate((7, 12, 55)):
+            buffer = BytesIO()
+            Image.new("L", (3, 2), value).save(buffer, "TIFF")
+            path = f"/workspace/uploads/frame-{index}.tif"
+            files.store.put(files.workspace_id, path, buffer.getvalue(), create=True)
+            selected.append(path)
+    revisions = snapshot(files, [], selected[:2])
+    run = OpenSandboxRun(control, files, revisions)
+    control.analysis_run = run
+    script = """
+import json, os, socket, sys
 from pathlib import Path
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-assert os.getuid() != 0, "execution must be non-root"
-assert not Path("/var/run/docker.sock").exists()
-assert not Path("/etc/juena").exists()
-assert not os.getenv("DATABASE_URL")
-assert not os.getenv("BLABLADOR_API_KEY")
-with socket.socket() as probe:
-    probe.settimeout(1)
+paths = sys.argv[1:3]
+assert all(os.statvfs(p).f_flag & os.ST_RDONLY for p in paths)
+assert not Path(sys.argv[3]).exists()
+assert os.getuid() != 0 and not Path('/var/run/docker.sock').exists()
+assert not os.getenv('DATABASE_URL') and not os.getenv('OPENSANDBOX_API_KEY')
+with socket.socket() as sock:
+    sock.settimeout(1)
+    assert sock.connect_ex(('1.1.1.1', 443)) != 0
+
+"""
     try:
-        connected = probe.connect_ex(("1.1.1.1", 443)) == 0
-    except OSError:
-        connected = False
-    assert not connected, "execution must have no external network"
-x = np.linspace(-2 * np.pi, 2 * np.pi, 400)
-plt.plot(x, np.sin(x))
-plt.xlabel("x")
-plt.ylabel("sin(x)")
-plt.grid(True)
-plt.savefig("/workspace/outputs/sandbox-smoke.png")
-print("sandbox plot and isolation checks passed")
-'''
-
-
-def check_worker(jobs, store, *, pause=time.sleep) -> bool:
-    """Submit through the same queue as chat; require both PNG bytes and evidence.
-
-    Args:
-        jobs: The sandbox job queue.
-        store: The workspace store the job runs in.
-        pause: Waits the given number of seconds between checks for a worker.
-
-    Returns:
-        Whether the smoke test passed.
-    """
-    from PIL import Image
-
-    identity = "smoke-" + uuid4().hex
-    jobs.open()
-    try:
-        for _ in range(30):
-            if jobs.worker_is_alive():
-                break
-            pause(1)
-        else:
-            print("Sandbox worker did not connect within 30 seconds.")
-            return False
-        store.ensure(identity, identity)
-        store.ensure_outputs(identity)
-        script = store.workspace_dir(identity) / ".scratch/smoke.py"
-        script.write_text(PLOT_SCRIPT)
-        script.chmod(0o660)
-        result = jobs.execute(tenant_id=identity, workspace_id=identity,
-                              command="python /workspace/.scratch/smoke.py",
-                              timeout_seconds=60, max_output_bytes=10000)
-        image = store.workspace_dir(identity) / "outputs/sandbox-smoke.png"
-        if result.status != "completed" or result.exit_code != 0 or not image.is_file():
-            print(f"Sandbox smoke test failed: {result.status}\n{result.output}")
-            return False
-        try:
-            with Image.open(image) as png:
-                if png.format != "PNG":
-                    raise ValueError("not a PNG")
-                png.verify()
-        except (OSError, ValueError, SyntaxError):
-            print("Sandbox returned an invalid PNG.")
-            return False
-        if "sandbox-smoke.png" not in result.artifact_names:
-            print("Worker produced a PNG but did not report it as a collected artifact.")
-            return False
-        print("Sandbox passed: queued job executed as non-root, network blocked, PNG collected.")
-        # A completed job means the worker removed its container before marking
-        # the row terminal. Failed/time-limited jobs retain their workspace.
-        store.delete(identity, identity)
-        return True
+        probe = await asyncio.to_thread(OpenSandboxBackend(run).execute, shlex.join(["python", "-c", script, *selected]))
+        if probe.exit_code != 0:
+            raise RuntimeError(f"OpenSandbox isolation check failed: {probe.output}")
+        # Invoke the same typed LangGraph tool the software specialist receives.
+        # Its runtime resolves the foreground environment already used by the probe.
+        graph = StateGraph(SpecialistOutcomeState, context_schema=RuntimeModelContext)
+        graph.add_node("tools", ToolNode([analyze_tiff]))
+        graph.add_edge(START, "tools")
+        graph.add_edge("tools", END)
+        request = AIMessage(content="", tool_calls=[{
+            "name": "analyze_tiff", "id": "compare", "args": {"operation": "compare", "paths": selected[:2]},
+        }])
+        context = RuntimeModelContext(provider="smoke", model="smoke", thread_id=thread, user_id=user,
+                                      run_id=control.id, control=control)
+        state = await graph.compile().ainvoke({"messages": [request]}, context=context)
+        if state["messages"][-1].status != "success":
+            raise RuntimeError(f"Typed TIFF tool failed: {state['messages'][-1].content}")
+        event, = state["execution_events"]
+        assert event["exit_code"] == 0 and event["graph_run_id"] == control.id
+        outputs = {ref["filename"]: store.get(user, ref["artifact_id"])[1]
+                   for ref in store.claim_for_message(user, thread)}
+        assert set(outputs) == {"preview.png", "report.json", "reproduce.py"}
+        with Image.open(BytesIO(outputs["preview.png"])) as png:
+            png.verify()
+        report = json.loads(outputs["report.json"])
+        assert report["difference"]["statistics"]["mean"] == 5
+        assert all(revision.encode() in outputs["reproduce.py"] for revision in revisions.values())
+        with files.guard(shared=True):
+            assert all(hashlib.sha256(files.read(path, {})).hexdigest() == rev for path, rev in revisions.items())
+            for path in report["outputs"].values():
+                assert files.read(path, {}) == outputs[path.rsplit("/", 1)[1]]
+        print("OpenSandbox TIFF comparison passed: selected read-only files, isolated execution, "
+              "mean difference 5, three downloaded artifacts, source hashes preserved.")
     finally:
-        jobs.close()
-
-
-def main() -> int:
-    """Create the sandbox job table, or run the smoke test against a real worker.
-
-    Returns:
-        The exit code: 0 on success, 1 on failure.
-    """
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--initialize", action="store_true")
-    parser.add_argument("--require-enabled", action="store_true")
-    args = parser.parse_args()
-    from juena.core.config import global_config as config
-    from juena_core.filesystem.storage import WorkspaceStore
-    from juena_core.sandbox.jobs import SandboxJobs, database_url
-
-    if args.require_enabled and not config.SANDBOX_ENABLED:
-        print("Execution is still disabled in the running application.")
-        return 1
-    if args.initialize:
-        from sqlalchemy import create_engine
-        from juena_core.sandbox.models import SandboxJob
-
-        url = database_url(config.DATABASE_URL).replace("postgresql://", "postgresql+psycopg://", 1)
-        engine = create_engine(url)
-        try:
-            SandboxJob.__table__.create(engine, checkfirst=True)
-        finally:
-            engine.dispose()
-        print("Sandbox job table is ready.")
-        return 0
-
-    jobs = SandboxJobs(config.DATABASE_URL, concurrency=config.SANDBOX_CONCURRENCY)
-    store = WorkspaceStore(config.SANDBOX_WORKSPACE_ROOT,
-                           limit_bytes=config.SANDBOX_WORKSPACE_LIMIT_BYTES,
-                           idle_ttl_seconds=config.SANDBOX_IDLE_TTL_SECONDS)
-    return int(not check_worker(jobs, store))
+        await asyncio.to_thread(run.close)
+        store.delete_thread(user, thread)
+        with files.guard():
+            files.store.delete(files.workspace_id, files.tenant_id)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from juena.core.config import global_config
+    if not global_config.SANDBOX_ENABLED:
+        raise SystemExit("OpenSandbox is disabled in this API.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prepare", action="store_true", help="Create the admission table for first-install preflight")
+    if parser.parse_args().prepare:
+        from sqlalchemy import create_engine
+        from juena_core.sandbox.jobs import database_url
+        from juena_core.sandbox.session_model import OpenSandboxRun
+        url = database_url(global_config.DATABASE_URL).replace("postgresql://", "postgresql+psycopg://", 1)
+        engine = create_engine(url)
+        try:
+            OpenSandboxRun.__table__.create(engine, checkfirst=True)
+        finally:
+            engine.dispose()
+    asyncio.run(check_analysis())

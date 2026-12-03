@@ -8,7 +8,7 @@ from juena.core.personal_models import blablador_key
 import juena_core
 from juena_core.filesystem import ConversationFilesystem, configure_filesystem
 from juena_core.filesystem.storage import WorkspaceStore
-from juena_core.sandbox.config import SandboxRuntimeSettings, configure_sandbox
+from juena_core.sandbox.config import OpenSandboxSettings, SandboxRuntimeSettings, configure_sandbox
 
 from juena.core.paths import repo_root
 
@@ -98,8 +98,7 @@ class Config:
     # `build_search_index()` refuses to start rather than serve from nothing.
     JUENA_RAG_URL = os.getenv("JUENA_RAG_URL", "").strip() or None
 
-    # Sandboxed scientific execution. The `sandbox_jobs` table is the only
-    # channel between the API and the host-side rootless-Podman worker.
+    # The API admits foreground analyses and talks to a private OpenSandbox service.
     SANDBOX_ENABLED = os.getenv("SANDBOX_ENABLED", "false").lower() == "true"
     # Development can show the starter for UI review without claiming that a
     # command can run. The click is intercepted until SANDBOX_ENABLED is true.
@@ -116,17 +115,20 @@ class Config:
     SANDBOX_WORKSPACE_ROOT = Path(
         os.getenv("SANDBOX_WORKSPACE_ROOT", str(_repo_data_dir("sandbox-workspaces")))
     )
-    # Execution slots. The API admits this many active jobs, so it must match the
-    # worker's own SANDBOX_CONCURRENCY or the API will under- or over-admit.
-    SANDBOX_CONCURRENCY = int(os.getenv("SANDBOX_CONCURRENCY", "4"))
+    # Global admission limit across API processes.
+    SANDBOX_CONCURRENCY = int(os.getenv("SANDBOX_CONCURRENCY", "1"))
+    OPENSANDBOX_DOMAIN = os.getenv("OPENSANDBOX_DOMAIN", "")
+    OPENSANDBOX_API_KEY = os.getenv("OPENSANDBOX_API_KEY", "")
+    OPENSANDBOX_IMAGE = os.getenv("OPENSANDBOX_IMAGE", "")
+    OPENSANDBOX_STAGING_ROOT = Path(os.getenv("OPENSANDBOX_STAGING_ROOT", "/sandbox-selected"))
+    OPENSANDBOX_HOST_STAGING_ROOT = Path(os.getenv("OPENSANDBOX_HOST_STAGING_ROOT", "/var/lib/juena-opensandbox/runtime/selected"))
+    OPENSANDBOX_PROTOCOL = os.getenv("OPENSANDBOX_PROTOCOL", "http")
     SANDBOX_EXECUTION_TIMEOUT_SECONDS = int(
         os.getenv("SANDBOX_EXECUTION_TIMEOUT_SECONDS", "600")
     )
     SANDBOX_MAX_OUTPUT_BYTES = int(os.getenv("SANDBOX_MAX_OUTPUT_BYTES", "100000"))
-    # These four values are repeated by the host worker. The API uses them for
-    # the approval card and workspace admission/cleanup, so reading the same
-    # environment is what keeps what the user approves equal to what Podman
-    # actually enforces.
+    # CPU and memory are requested for each workload. The installation reserves
+    # the storage budget and the API verifies it before running a command.
     SANDBOX_CPU_LIMIT = os.getenv("SANDBOX_CPU_LIMIT", "2")
     SANDBOX_MEMORY_LIMIT = os.getenv("SANDBOX_MEMORY_LIMIT", "4g")
     SANDBOX_WORKSPACE_LIMIT_BYTES = int(
@@ -456,8 +458,8 @@ global_config = Config.initialize()
 def _active_execution_workspaces() -> set[str]:
     if not Config.SANDBOX_ENABLED:
         return set()
-    from juena_core.sandbox.runtime import get_sandbox_jobs
-    return get_sandbox_jobs().active_workspaces()
+    from juena_core.sandbox.opensandbox_run import active_workspaces
+    return active_workspaces()
 
 
 def _configure_core() -> None:
@@ -504,9 +506,8 @@ def _configure_core() -> None:
         )
     )
 
-    # Separate calls: the sandbox is an optional core feature, so its settings
-    # are not fields every consumer of core carries. `configure_sandbox` imports
-    # the `sandbox_jobs` model (and so creates the table) only when enabled.
+    # Conversations retain their workspace even when analysis is disabled.
+    # Enabling OpenSandbox also registers its admission and recovery table.
     configure_filesystem(ConversationFilesystem(
         WorkspaceStore(Config.SANDBOX_WORKSPACE_ROOT,
                        limit_bytes=Config.SANDBOX_WORKSPACE_LIMIT_BYTES,
@@ -517,6 +518,11 @@ def _configure_core() -> None:
     configure_sandbox(
         SandboxRuntimeSettings(
             enabled=Config.SANDBOX_ENABLED,
+            opensandbox=OpenSandboxSettings(
+                domain=Config.OPENSANDBOX_DOMAIN, api_key=Config.OPENSANDBOX_API_KEY,
+                image=Config.OPENSANDBOX_IMAGE, staging_root=Config.OPENSANDBOX_STAGING_ROOT,
+                host_staging_root=Config.OPENSANDBOX_HOST_STAGING_ROOT, protocol=Config.OPENSANDBOX_PROTOCOL,
+            ),
             identity_secret=Config.SANDBOX_IDENTITY_SECRET,
             workspace_root=Config.SANDBOX_WORKSPACE_ROOT,
             concurrency=Config.SANDBOX_CONCURRENCY,
