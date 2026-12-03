@@ -71,6 +71,11 @@ require_env() {
     if [ "$(environment_value LANGFUSE_TRACING false)" = true ]; then
         COMPOSE_DEV+=(-f docker-compose.tracing.yml)
     fi
+    DEV_APP_CONTEXT="$(environment_value JUENA_DEV_APP_CONTEXT '')"
+    COMPOSE_APP=("${COMPOSE_DEV[@]}")
+    if [ -n "$DEV_APP_CONTEXT" ]; then
+        COMPOSE_APP=(docker --context "$DEV_APP_CONTEXT" "${COMPOSE_DEV[@]:1}" -f .sandbox/local-opensandbox/compose.yml)
+    fi
 }
 
 dotenv_value() {
@@ -219,7 +224,7 @@ cmd_ui() { ## Run the Streamlit UI natively on :9501
 
 cmd_sandbox_stop() { ## Stop the local application and leave PostgreSQL running
     require_env
-    "${COMPOSE_DEV[@]}" stop juena-chatbot
+    "${COMPOSE_APP[@]}" stop juena-chatbot
 }
 
 cmd_bootstrap() { ## Clone/refresh repositories at the commits juena-rag indexed
@@ -250,6 +255,7 @@ cmd_postgres_reset() { ## DESTROYS development Postgres data. Needs --confirm
         echo "Re-run with: juena postgres-reset --confirm" >&2
         exit 1
     fi
+    if [ -n "$DEV_APP_CONTEXT" ]; then "${COMPOSE_APP[@]}" stop juena-chatbot; fi
     "${COMPOSE_DEV[@]}" down
     docker volume rm "$POSTGRES_VOLUME"
 }
@@ -283,8 +289,10 @@ ingest_repositories() {
         *)
             # Re-pin even after a partial failure: earlier repositories may have
             # completed. A stopped chatbot pins them during its next startup.
-            if "${COMPOSE_INGEST[@]}" ps --status running --services | grep -qx juena-chatbot; then
-                "${COMPOSE_INGEST[@]}" exec -T juena-chatbot python -m juena.indexing.bootstrap \
+            local -a app=("${COMPOSE_INGEST[@]}")
+            if [ -n "${DEV_APP_CONTEXT:-}" ]; then app=("${COMPOSE_APP[@]}"); fi
+            if "${app[@]}" ps --status running --services | grep -qx juena-chatbot; then
+                "${app[@]}" exec -T juena-chatbot python -m juena.indexing.bootstrap \
                     || status=1
             fi
             ;;
@@ -376,7 +384,7 @@ cmd_langfuse_reset() { ## DESTROYS every Langfuse trace, login and key. Needs --
 # into its environment, quotes and all, which this file's line parser does not.
 report_langfuse_reachability() {
     local result
-    result="$("${COMPOSE_DEV[@]}" exec -T juena-chatbot sh -c '
+    result="$("${COMPOSE_APP[@]}" exec -T juena-chatbot sh -c '
         tracing="$(printf %s "$LANGFUSE_TRACING" | tr "[:upper:]" "[:lower:]")"
         [ "$tracing" = "true" ] || { echo off; exit 0; }
         curl -fsS -m 5 "${LANGFUSE_BASE_URL%/}/api/public/health" >/dev/null 2>&1 \
@@ -401,10 +409,10 @@ report_langfuse_reachability() {
 
 cmd_up() { ## Start the full development stack (build if needed)
     require_env
-    "${COMPOSE_DEV[@]}" config --quiet
+    "${COMPOSE_APP[@]}" config --quiet
     case "$SANDBOX_ENABLED" in
     1|[Tt]|[Tt][Rr][Uu][Ee]|[Yy]|[Yy][Ee][Ss]|[Oo][Nn])
-        "${COMPOSE_DEV[@]}" config --format json | python3 -c '
+        "${COMPOSE_APP[@]}" config --format json | python3 -c '
 import json, sys
 service = json.load(sys.stdin)["services"]["juena-chatbot"]
 env = service["environment"]
@@ -422,7 +430,33 @@ if missing:
         if [ "$arg" = --no-build ]; then build_option=--no-build; fi
     done
     if [ "$(environment_value LANGFUSE_TRACING false)" = true ]; then ensure_tracing_network; fi
-    "${COMPOSE_DEV[@]}" up "$build_option" -d --wait --wait-timeout 900 --remove-orphans "$@"
+    if [ -n "$DEV_APP_CONTEXT" ]; then
+        local -a options=() data=() preserve_data=(--no-recreate)
+        local app=false deps=true
+        for arg in "$@"; do
+            case "$arg" in
+                juena-chatbot) app=true ;;
+                postgres|rag-db|rag-init|juena-rag|rag-ingest|gateway) data+=("$arg") ;;
+                --no-deps) deps=false; options+=("$arg") ;;
+                --force-recreate|--always-recreate-deps) preserve_data=(); options+=("$arg") ;;
+                *) options+=("$arg") ;;
+            esac
+        done
+        if [ "${#data[@]}" -eq 0 ] && [ "$app" = false ]; then
+            data=(postgres juena-rag)
+            app=true
+        elif [ "$app" = true ] && [ "$deps" = true ]; then
+            data+=(postgres juena-rag)
+        fi
+        if [ "${#data[@]}" -gt 0 ]; then
+            "${COMPOSE_DEV[@]}" up -d --wait --wait-timeout 900 ${preserve_data[@]+"${preserve_data[@]}"} ${options[@]+"${options[@]}"} "${data[@]}"
+        fi
+        if [ "$app" = true ]; then
+            "${COMPOSE_APP[@]}" up "$build_option" -d --wait --wait-timeout 900 --no-deps ${options[@]+"${options[@]}"} juena-chatbot
+        fi
+    else
+        "${COMPOSE_DEV[@]}" up "$build_option" -d --wait --wait-timeout 900 --remove-orphans "$@"
+    fi
     report_langfuse_reachability
     echo "UI      http://localhost:${UI_PORT}"
     echo "API     http://localhost:${API_PORT}"
@@ -431,27 +465,38 @@ if missing:
 
 cmd_down() { ## Stop the development stack, keeping volumes
     require_env
+    if [ -n "$DEV_APP_CONTEXT" ]; then "${COMPOSE_APP[@]}" stop juena-chatbot; fi
     "${COMPOSE_DEV[@]}" down "$@"
 }
 
 cmd_sandbox_test() { ## Run the TIFF and Write/Run checks in the development chatbot
     require_env
-    "${COMPOSE_DEV[@]}" exec -T juena-chatbot python -m juena.deployment.sandbox_check
+    "${COMPOSE_APP[@]}" exec -T juena-chatbot python -m juena.deployment.sandbox_check
 }
 
 cmd_build() { ## Rebuild the image without starting anything
     require_env
+    if [ -n "$DEV_APP_CONTEXT" ]; then
+        if [ "$#" -eq 1 ] && [ "$1" = juena-chatbot ]; then
+            "${COMPOSE_APP[@]}" build juena-chatbot
+            return
+        fi
+        if [ "$#" -eq 0 ] || [[ " $* " == *" juena-chatbot "* ]]; then
+            "${COMPOSE_APP[@]}" build juena-chatbot
+        fi
+    fi
     "${COMPOSE_DEV[@]}" build "$@"
 }
 
 cmd_logs() { ## Follow application logs (bootstrap progress appears here)
     require_env
-    "${COMPOSE_DEV[@]}" logs -f juena-chatbot "$@"
+    "${COMPOSE_APP[@]}" logs -f juena-chatbot "$@"
 }
 
 cmd_ps() { ## Show development stack status
     require_env
     "${COMPOSE_DEV[@]}" ps "$@"
+    if [ -n "$DEV_APP_CONTEXT" ]; then "${COMPOSE_APP[@]}" ps "$@" juena-chatbot; fi
 
 }
 

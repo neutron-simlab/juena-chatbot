@@ -1,0 +1,12 @@
+# Only the serving app runs on the VM. Its databases and retrieval API stay on Docker Desktop.
+services:
+  juena-chatbot:
+    image: docker.io/library/juena-chatbot:development-opensandbox
+    pull_policy: never
+    network_mode: "pasta:--map-host-loopback,169.254.79.1"
+    networks: !reset []
+    depends_on: !reset {}
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-juena}:${POSTGRES_PASSWORD:?}@host.containers.internal:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-juena}
+      JUENA_RAG_URL: http://host.containers.internal:${RAG_PORT:-8100}
+      LANGFUSE_BASE_URL: http://host.containers.internal:3000
