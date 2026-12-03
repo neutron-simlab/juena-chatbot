@@ -154,51 +154,9 @@ deployment, refresh the browser and retry the plot in a new conversation,
 approve execution, and check the delivered image. If that still fails, inspect
 both app and worker errors; an enabled switch alone is not evidence of success.
 
-## Rootless worker setup failures encountered
+## OpenSandbox startup and result collection
 
-### `cannot chdir to /home/operator/juena-chatbot: Permission denied`
-
-The dedicated worker inherited the administrator's private checkout as its
-working directory. The helper now changes to `/` before switching accounts.
-It builds with Docker from the checkout, imports the images into the worker's
-Podman storage, and runs the worker without needing access to the administrator
-home. Retry `sudo ./juena prod sandbox-setup` from the fixed checkout.
-
-### `error preparing rootfs` / `remount-private ... permission denied`
-
-With `keep-id`, container root maps to a subordinate host UID. It cannot bypass
-permissions on a host-root-owned ancestor. The original `0710` mode on
-`/var/lib/juena-sandbox` blocked traversal needed during container mount setup.
-
-Setup now sets **only that parent** to `0711` (`rwx--x--x`): the owner can
-list/write/traverse, while other users can traverse a known path but cannot list
-or write the parent. Child permissions still decide access to their contents.
-The workspace root stays `2770`, and workspace files normally use `0660`.
-Do not apply `0711` recursively or make conversation files world-readable.
-The preflight tests the real rootless mount with read-only workspace access
-before starting the worker.
-
-### `mkdir /workspace/.scratch: permission denied`
-
-The app creates some workspace directories as host root with the worker group.
-The observed `runc 1.2.2` checks the working directory before adopting the job's
-UID/GID and fails on these restricted directories. `crun` retries access after
-switching to the configured execution user.
-
-Setup installs `crun` even when Podman is already installed, uses
-`--runtime=crun` for the worker and preflight, and writes
-`SANDBOX_OCI_RUNTIME=crun` for generated jobs. It restarts only the dedicated
-account's Podman API so a previously running API discovers the new runtime.
-Workspace permissions stay restricted; global engine settings are unchanged.
-
-### `sandbox worker did not become ready`
-
-Read complete errors with `sudo ./juena prod sandbox-logs`. Setup stops and
-disables the worker after readiness or smoke-test failure. Partial installation
-does not mean execution is enabled; correct the reported error and rerun
-`sudo ./juena prod sandbox-setup`. It can reuse the account/images and backs up
-existing protected configuration. Success tests a queued PNG, enables the app,
-redeploys, and tests again. See [the installation sequence](SERVER.md#install-the-worker).
+Run `sudo ./juena prod doctor` to check the service, scientific image, admission slots and quota. Run `sudo ./juena prod sandbox-test` to check the private data path and a downloadable TIFF comparison. If staging or the workload reports unbounded storage, verify the mounted ext4 volume and the service account’s Podman graph root. If a carried input changed, remove it in the composer and select the new revision. For service errors use `sudo ./juena prod sandbox-logs` and the [OpenSandbox runbook](SANDBOX.md).
 
 ## Gateway and lifecycle checks
 
@@ -206,9 +164,7 @@ redeploys, and tests again. See [the installation sequence](SERVER.md#install-th
 standalone mode otherwise. An explicit mode is a shell option, not an app env
 setting. A dedicated VM does not need the shared overlay or `juena-edge` project.
 
-`prod up` refreshes the app and synchronizes the installed worker image. Changes
-to the worker unit, execution image or worker settings require `prod sandbox-setup`
-again. `prod down` stops the worker before its database and keeps data volumes.
+`prod up` deploys the app and tests enabled analysis. Rerun `prod sandbox-setup` for service or scientific image changes. `prod down` stops the application and preserves its data volumes.
 In shared mode it leaves eLabFTW and the gateway running; JueNA's hostname can
 return an upstream error while the app is stopped. See
 [shared-gateway recovery](SHARED-PROXY.md) for its independent nginx project.

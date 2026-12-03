@@ -81,7 +81,7 @@ sudo ./juena prod health
 
 `reset-chat` **permanently deletes all users, login sessions, chats, personal
 keys, memories, checkpoints and jobs in the bundled chat database**. It builds
-the current checkout first, stops the application and host worker, drops and
+the current checkout first, stops the application, drops and
 recreates that database, then deploys the new app and schema. There is no
 automatic database backup. A failed build leaves the running app and data alone;
 a failure after the reset requires fixing the reported error and running

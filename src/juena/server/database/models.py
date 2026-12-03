@@ -9,8 +9,8 @@ migration tool (no Alembic), the failure is a missing table at first write, not
 an error at startup. `juena.server.service` imports this module for that side
 effect.
 
-`sandbox_jobs` is core's optional model, added to the same metadata by
-`configure_sandbox(... enabled=True)` and absent otherwise.
+When the chatbot enables OpenSandbox, core registers `opensandbox_runs`
+on the same metadata for admission and recovery.
 """
 
 from __future__ import annotations

@@ -322,13 +322,14 @@ def test_supervisor_is_told_a_specialist_cannot_see_earlier_delegations() -> Non
     A subagent's state arrives with `messages` replaced by the objective alone, so
     nothing carries across invocations unless the supervisor writes it down.
 
-    The claim is limited to conversation text: a delegation also passes
-    `/inputs/` and `/findings/`, with shared workspace access.
+    The software environment receives selected inputs, and specialists can
+    consult shared findings.
     """
     prompt = load_markdown("juena.agents", "SUPERVISOR.md")
 
     assert "the only conversation text a specialist receives" in prompt
-    assert "shared `/workspace` files, `/inputs/`, and `/findings/`" in prompt
+    assert "this turn's uploads and the workspace files explicitly selected by the user" in prompt
+    assert "shared notes under `/findings/`" in prompt
     assert "any earlier delegation" in prompt
     assert "Delegating again on the same subject" in prompt
     assert "do not retry" in prompt

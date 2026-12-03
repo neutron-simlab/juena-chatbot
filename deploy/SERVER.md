@@ -1,7 +1,7 @@
 # Linux development server
 
 This deployment targets a full Linux VM on Proxmox, Docker Engine with Compose
-2.20+ (2.24.4+ for the shared overlay), and a separate host worker using rootless
+2.20+ (2.24.4+ for the shared overlay), and an optional OpenSandbox service using rootless
 Podman. Only the chatbot repository is cloned. `uv.lock` fixes the published
 core/RAG revisions; Docker builds core's Files frontend with Node.js 24.
 
@@ -31,13 +31,13 @@ option on each production command, for example:
 ```bash
 sudo env PROD_PROXY_MODE=standalone ./juena prod up
 sudo env PROD_PROXY_MODE=standalone ./juena prod sandbox-setup
-sudo env PROD_PROXY_MODE=standalone ./juena prod doctor
 ```
 
 Use these examples on a dedicated server. Do not start a second gateway on
 port 443 when an existing shared gateway owns it. `PROD_PROXY_MODE` is a launcher
-environment option, not a setting loaded from `/etc/juena/juena.env`. Sandbox
-activation passes the selected mode through its redeployment automatically.
+environment option. After sandbox setup passes, apply the candidate environment
+and run the deployment checks in [the cutover guide](SANDBOX.md#cutover-and-rollback).
+Keep the same proxy mode for those commands.
 
 For a different public hostname, update `JUENA_PUBLIC_URL`, `UI_PUBLIC_URL`
 and the `SAML_SP_*` entity/endpoint URLs in the installed production environment,
@@ -48,11 +48,11 @@ IFFLogin. No SAML code changes are needed for the new gateway or hostname.
 Browser (institute/VPN) → gateway :443 → chatbot :9501 (UI), :8080 (API/SAML)
                                           ├→ postgres :5432
                                           └→ juena-rag :8100 → rag-db :5432
-Host worker → 127.0.0.1:5432 → sandbox_jobs → rootless Podman jobs
+Chatbot API → private bridge → OpenSandbox → rootless Podman workloads
 ```
 
 All Compose services share a private project network. RAG, UI and API have no
-published server ports. Chat Postgres is published on loopback for the worker.
+published server ports. Production Postgres is accessible on the project network.
 The development overlay publishes loopback UI/API/RAG ports; do not load it on
 the shared server. No Docker or Podman socket is mounted into the application.
 
@@ -61,7 +61,7 @@ the shared server. No Docker or Podman socket is mounted into the application.
 Install Docker Engine, its Compose plugin and Git. The application build
 provides Python, uv and Node.js. Use cgroup v2 with memory/CPU delegation.
 The production sandbox setup below installs rootless Podman, its prerequisites,
-and a dedicated unprivileged `juena-sandbox` account with subordinate UID/GID
+and a dedicated unprivileged `juena-osb` account with subordinate UID/GID
 ranges and lingering. It does not give that account Docker-group membership.
 
 Choose one checkout for deployment, for example `/opt/juena/juena-chatbot`.
@@ -74,8 +74,7 @@ sudo install -d -m 2770 /var/lib/juena-sandbox/workspaces
 sudo install -m 0600 deploy/server.env.example /etc/juena/juena.env
 ```
 
-The workspace is initially root-owned for the application. `sandbox-setup`
-creates the worker account and grants its group access to the existing tree.
+The application owns the workspace. OpenSandbox receives copies of selected files in a separate staging directory.
 These commands initialize a new host. Do not overwrite an existing environment
 with the example file or reset an installed worker's directory permissions.
 
@@ -226,81 +225,21 @@ automatically reused; export/restore a compatible corpus deliberately or re-inge
 Never mount a PostgreSQL 16 data directory into PostgreSQL 18. The RAG PG18 volume
 is mounted at `/var/lib/postgresql`, as required by the PG18 image layout.
 
-## Install the worker
+## Install OpenSandbox
 
-With the application running, install and activate the worker from this checkout:
+With the application running, install and check the candidate:
 
 ```bash
 sudo ./juena prod sandbox-setup
-sudo ./juena prod doctor
 ```
 
-This command installs Podman, crun and rootless prerequisites on an apt-based Linux
-host, creates `juena-sandbox` with home `/var/lib/juena-sandbox/home`, checks its
-subordinate IDs, enables lingering and the user socket, and grants group access
-to the existing `/var/lib/juena-sandbox/workspaces` tree. It preserves workspace
-contents and the filesystem identity secret. Other workspace roots or existing
-accounts with a different home require their own installation review; the
-installer refuses to change permissions on arbitrary directories.
-Keep `SANDBOX_ENABLED=false` for a first installation until this command enables
-it. Merely installing Podman or running `prod up` does not install the worker.
-
-The worker runs as that unprivileged UID inside a rootless container using the
-running application's exact image. This provides the pinned core dependencies
-without a host `.venv`, Node.js, or a second source checkout. The execution image
-is built from this checkout with Docker and imported into that account's Podman
-storage. Only the trusted worker receives the rootless socket and its loopback
-database credentials; the application and generated-code containers do not.
-Commands for the worker account start in `/`, so deployment also works from a
-checkout under a private administrator home without widening its permissions.
-The root-owned `/var/lib/juena-sandbox` parent uses mode `0711`: remapped
-container users need traversal permission during mount setup. This grants
-other users neither directory listing nor write access. The worker home and
-workspace tree retain their restricted permissions.
-Both the worker container and execution jobs explicitly use `crun`. The
-`runc 1.2.2` runtime attempts to create/check the job's working directory
-before switching to its UID/GID, which fails for app-owned `2770` workspaces.
-`crun` retries access after switching to the job's user. Setup installs it even
-when Podman is already present, and writes `SANDBOX_OCI_RUNTIME=crun` into the
-worker environment. No global Docker or Podman runtime configuration is edited.
-The dedicated account's Podman API is restarted before the worker connects, so
-it discovers the installed runtime even after an earlier failed setup attempt.
-Before starting the worker, the launcher tests a non-root container with the
-workspace mounted read-only and no credentials or Podman socket, reporting
-runtime errors directly. `prod sandbox-logs` prints complete journal lines
-without an interactive pager.
-
-The launcher derives `/etc/juena/sandbox-worker.env` from the live database URL
-and production limits, writes it root:juena-sandbox 0640, and installs the user
-unit. It creates only the optional `sandbox_jobs` table when absent. Before
-enabling execution, it submits a disposable plot through the real queue and
-requires successful non-root execution, blocked outbound networking, absence
-of app credentials/socket in the execution container, valid PNG bytes, and
-the worker's artifact report. Failed tests leave the application setting
-unchanged. Success backs up `/etc/juena/juena.env`, changes only
-`SANDBOX_ENABLED`, redeploys through `prod up`, and tests again. An activation
-failure restores the previous environment; installed packages/accounts remain.
-
-For operations:
+The installer tests a disposable TIFF comparison before preparing the cutover environment. Follow the [OpenSandbox cutover and rollback procedure](SANDBOX.md#cutover-and-rollback), then verify the serving API:
 
 ```bash
-sudo ./juena prod sandbox-test       # disposable queued plotting test
-sudo ./juena prod sandbox-logs       # worker journal; append -f to follow
-sudo ./juena prod up                 # stop worker, deploy, sync its image, restart
+sudo ./juena prod doctor
+sudo ./juena prod sandbox-test
+sudo ./juena prod sandbox-logs
 ```
-
-The diagnostic should report `enabled`, `jobs_table_exists`, and
-`worker_connected` as `true`. The connection check observes a database lock;
-`sandbox-test` is the separate proof that a queued command creates a PNG.
-After deployment, refresh the browser and try a plot in a new conversation,
-approve its execution, and confirm the resulting image is delivered. A script
-saved in the Files panel does not prove it was executed.
-
-The first build downloads scientific packages and can take several minutes.
-The setup does not provision hard filesystem quotas or prove reboot recovery
-and every isolation scenario. Existing application size checks and per-file
-limits remain; broader rollout checks are in [SANDBOX.md](SANDBOX.md). Keep
-those limits distinct from a hard per-workspace filesystem quota.
 
 ## Routine updates and shutdown
 
@@ -315,15 +254,9 @@ sudo ./juena prod doctor
 sudo ./juena prod sandbox-test        # when sandbox execution is enabled
 ```
 
-`prod up` rebuilds from this checkout and recreates services as needed. It stops
-the worker first, imports the running app's image into rootless Podman, then
-starts the worker if execution is enabled. Wait for active jobs and ingestion
-to finish before maintenance. Changes to the worker unit, sandbox image, worker
-limits or database connection require `prod sandbox-setup` again: `prod up`
-does not rewrite the installed unit or worker environment.
+`prod up` rebuilds the application and checks a selected-file analysis when execution is enabled. Drain analyses before maintenance. Run `prod sandbox-setup` to upgrade the OpenSandbox service or scientific image and verify the resulting candidate.
 
-For a planned stop, use `sudo ./juena prod down`. It stops and disables the
-worker before stopping JueNA's Compose services and preserves named volumes.
+For a planned application stop, use `sudo ./juena prod down`. It preserves named volumes. The independently managed OpenSandbox service expires any abandoned environment.
 In shared mode eLabFTW and the independent gateway continue running; in
 standalone mode JueNA's gateway stops too. Use `sudo ./juena prod up` to resume.
 A whole-VM shutdown also interrupts eLabFTW and every other service on that VM;
@@ -355,15 +288,14 @@ tag immutable or archive/export it; do not rely on the mutable base-image tags f
 rollback. The launcher rebuilds on `prod up`; it has no general image-only
 rollback command. Restore a reviewed source revision and compatible settings
 before redeployment, or prepare an image-only recovery using the same Compose
-files, project, environment and proxy mode. Keep the worker stopped until its
-image matches the recovered app. Back up before schema changes; changing an
+files, project, environment and proxy mode. Restore the provider settings matching the recovered app. Back up before schema changes; changing an
 image cannot undo them. Shared-gateway routing restoration also does not roll
 back application images or data.
 
 Configure certificate renewal with an nginx reload, disk/log monitoring,
 metadata-refresh alerts, and a real VM reboot test. Use the tracked
 [SAML acceptance checklist](SAML-IFFLOGIN.md#acceptance-checklist) and
-[sandbox rollout checks](SANDBOX.md#broader-rollout-acceptance).
+[sandbox rollout checks](SANDBOX.md#cutover-and-rollback).
 
 References: [PySAML2 configuration](https://pysaml2.readthedocs.io/en/latest/howto/config.html),
 [Compose readiness ordering](https://docs.docker.com/compose/how-tos/startup-order/).

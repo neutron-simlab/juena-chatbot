@@ -33,7 +33,7 @@ async def test_agent_tool_executes_fixed_request_and_updates_trusted_execution_s
             record_sandbox_execution(command=command, status="completed", exit_code=0)
             return ExecuteResponse(output='{"mean": 12.5}', exit_code=0)
     monkeypatch.setattr(detector, "sandbox_enabled", lambda: True)
-    monkeypatch.setattr(detector, "RuntimePodmanSandboxBackend", Backend)
+    monkeypatch.setattr(detector, "runtime_sandbox_backend", Backend)
     path = "/workspace/uploads/sample's $(touch should-not-run).tif"
     result = await graph().ainvoke({"messages": [AIMessage(content="", tool_calls=[{
         "name": "analyze_tiff", "id": "tiff-call", "args": {"operation": "inspect", "paths": [path]},
@@ -52,7 +52,7 @@ async def test_agent_tool_executes_fixed_request_and_updates_trusted_execution_s
 @pytest.mark.asyncio
 async def test_unavailable_execution_retains_input_and_never_constructs_backend(monkeypatch):
     monkeypatch.setattr(detector, "sandbox_enabled", lambda: False)
-    monkeypatch.setattr(detector, "RuntimePodmanSandboxBackend", lambda: pytest.fail("No backend expected"))
+    monkeypatch.setattr(detector, "runtime_sandbox_backend", lambda: pytest.fail("No backend expected"))
     result = await detector.analyze_tiff.coroutine(
         "inspect", ["/workspace/uploads/sample.tif"], SimpleNamespace(tool_call_id="call"),
     )
@@ -63,7 +63,7 @@ async def test_unavailable_execution_retains_input_and_never_constructs_backend(
 @pytest.mark.parametrize("path", ["/etc/passwd.tif", "/workspace/../private.tif", "/workspace/a.dat"])
 async def test_tool_refuses_paths_outside_conversation_before_submission(monkeypatch, path):
     monkeypatch.setattr(detector, "sandbox_enabled", lambda: True)
-    monkeypatch.setattr(detector, "RuntimePodmanSandboxBackend", lambda: pytest.fail("No backend expected"))
+    monkeypatch.setattr(detector, "runtime_sandbox_backend", lambda: pytest.fail("No backend expected"))
     with pytest.raises(ValueError):
         await detector.analyze_tiff.coroutine("inspect", [path], SimpleNamespace(tool_call_id="call"))
 
@@ -74,7 +74,7 @@ async def test_successful_text_without_backend_evidence_is_not_verified(monkeypa
         async def aexecute(self, command):
             return ExecuteResponse(output="looks successful", exit_code=0)
     monkeypatch.setattr(detector, "sandbox_enabled", lambda: True)
-    monkeypatch.setattr(detector, "RuntimePodmanSandboxBackend", Backend)
+    monkeypatch.setattr(detector, "runtime_sandbox_backend", Backend)
     result = await detector.analyze_tiff.coroutine(
         "inspect", ["/workspace/uploads/sample.tif"], SimpleNamespace(tool_call_id="call", context={"run_id": "run-1"}),
     )

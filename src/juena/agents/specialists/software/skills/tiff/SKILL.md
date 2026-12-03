@@ -7,7 +7,7 @@ description: Inspect uploaded neutron or X-ray detector TIFFs, preview selected 
 
 Use the structured `analyze_tiff` agent tool for TIFF exploration. TIFF files are binary;
 do not read them with text tools, encode their bytes, install packages, or access
-the network. The tool submits a fixed analysis request to the existing isolated worker. If execution
+the network. The tool runs its typed analysis in this response's OpenSandbox environment. If execution
 is unavailable, report that the uploaded original is retained but inspection could
 not run. Do not fall back to running image decoders on the application server.
 

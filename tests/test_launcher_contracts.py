@@ -89,11 +89,8 @@ def _production_launcher(tmp_path: Path, *, shared: bool = True):
     helper = tmp_path / "deploy/sandbox-production.sh"
     helper.parent.mkdir()
     helper.write_text('''
-production_worker_installed() { [ "${TEST_WORKER_INSTALLED:-false}" = true ]; }
-production_worker_stop() {
-    if production_worker_installed; then echo worker-stop >> "$COMMAND_LOG"; fi
-}
-production_worker_start() { echo worker-start >> "$COMMAND_LOG"; }
+production_sandbox_installed() { [ "${TEST_PROVIDER_INSTALLED:-false}" = true ]; }
+production_sandbox_check() { echo provider-smoke >> "$COMMAND_LOG"; }
 ''')
     config = tmp_path / "server.env"
     config.write_text("POSTGRES_PASSWORD=test\nRAG_POSTGRES_PASSWORD=test\n")
@@ -221,7 +218,7 @@ def test_prod_config_is_quiet_by_default(tmp_path: Path) -> None:
 @pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
 def test_reset_chat_builds_before_deleting_and_redeploys(tmp_path: Path, shared: bool):
     env = _production_launcher(tmp_path, shared=shared)
-    env["TEST_WORKER_INSTALLED"] = "true"
+    env["TEST_PROVIDER_INSTALLED"] = "true"
     result, commands = _production_run(tmp_path, env, "prod", "reset-chat", "--confirm")
     assert result.returncode == 0, result.stderr
     build = next(i for i, c in enumerate(commands) if c.endswith("build juena-chatbot"))
@@ -229,7 +226,7 @@ def test_reset_chat_builds_before_deleting_and_redeploys(tmp_path: Path, shared:
     drop = next(i for i, c in enumerate(commands) if " dropdb " in c)
     create = next(i for i, c in enumerate(commands) if " createdb " in c)
     up = next(i for i, c in enumerate(commands) if "up -d --build" in c)
-    assert build < commands.index("worker-stop") < stop < drop < create < up
+    assert build < stop < drop < create < up
     assert commands[drop].endswith("dropdb --username=juena --maintenance-db=postgres --if-exists --force juena")
     assert not any(" down" in c or "volume rm" in c or "exec -T rag-db" in c for c in commands)
 
@@ -241,6 +238,17 @@ def test_reset_chat_requires_explicit_confirmation(tmp_path: Path):
     assert result.returncode != 0
     assert "--confirm" in result.stderr
     assert not (tmp_path / "commands").exists()
+
+
+def test_reset_preserves_open_sandbox_admissions(tmp_path: Path):
+    env = _production_launcher(tmp_path)
+    env.update(TEST_SANDBOX="true", TEST_PROVIDER_INSTALLED="true")
+    docker = tmp_path / "bin/docker"
+    docker.write_text(docker.read_text().replace('case "$*" in', 'case "$*" in *opensandbox_runs*) exit 1 ;;', 1))
+    result, commands = _production_run(tmp_path, env, "prod", "reset-chat", "--confirm")
+    assert result.returncode != 0 and "database preserved" in result.stderr
+    assert any(line.endswith("start juena-chatbot") for line in commands)
+    assert not any(" dropdb " in line for line in commands)
 
 
 @pytest.mark.parametrize("failure", ["build juena-chatbot", "pg_isready", "dropdb"])
@@ -376,55 +384,6 @@ def test_development_up_can_use_already_built_images(tmp_path: Path):
     assert "--no-build" in up and "--build" not in up.split()
 
 
-def test_development_worker_survives_launcher_process_group_cleanup(tmp_path: Path):
-    import json
-    import shlex
-    import signal
-
-    source = (ROOT / "juena").read_text()
-    start = source.index("start_sandbox_worker() {")
-    end = source.index("\nstop_sandbox_worker()", start)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake_uv = bin_dir / "uv"
-    fake_uv.write_text('#!/usr/bin/env python3\nimport json,os,time\nprint(json.dumps({"pid":os.getpid(),"sid":os.getsid(0)}),flush=True)\ntime.sleep(60)\n')
-    fake_uv.chmod(0o755)
-    script = tmp_path / "start"
-    runtime = tmp_path / "runtime"
-    script.write_text('''#!/usr/bin/env bash
-set -euo pipefail
-SANDBOX_RUNTIME_DIR=''' + shlex.quote(str(runtime)) + '''
-SANDBOX_WORKER_PID_FILE="$SANDBOX_RUNTIME_DIR/worker.pid"
-SANDBOX_WORKER_LOG_FILE="$SANDBOX_RUNTIME_DIR/worker.log"
-SANDBOX_WORKER_LIMITS_FILE="$SANDBOX_RUNTIME_DIR/limits"
-worker_is_running() { [ -s "$SANDBOX_WORKER_PID_FILE" ] && kill -0 "$(cat "$SANDBOX_WORKER_PID_FILE")" 2>/dev/null; }
-die() { echo "$*" >&2; exit 1; }
-''' + source[start:end] + '\nstart_sandbox_worker\n')
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-    launcher = subprocess.Popen(["bash", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    worker_pid = None
-    try:
-        stdout, stderr = launcher.communicate(timeout=10)
-        assert launcher.returncode == 0, stdout + stderr
-        worker_pid = int((runtime / "worker.pid").read_text())
-        info = json.loads((runtime / "worker.log").read_text())
-        assert info == {"pid": worker_pid, "sid": worker_pid}
-        try:
-            os.killpg(launcher.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        os.kill(worker_pid, 0)
-    finally:
-        if worker_pid is not None:
-            try:
-                os.kill(worker_pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        if launcher.poll() is None:
-            launcher.kill()
-            launcher.wait()
-
-
 def test_prod_doctor_uses_running_app_without_rebuild_or_secret_dump(tmp_path: Path) -> None:
     env = _production_launcher(tmp_path)
     diagnostic = tmp_path / "src/juena/deployment/doctor.py"
@@ -438,24 +397,24 @@ def test_prod_doctor_uses_running_app_without_rebuild_or_secret_dump(tmp_path: P
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
-def test_enabled_sandbox_stops_before_deployment_and_starts_after_health(tmp_path: Path, shared: bool):
+def test_enabled_provider_is_checked_after_deployment_health(tmp_path: Path, shared: bool):
     env = _production_launcher(tmp_path, shared=shared)
-    env.update(TEST_SANDBOX="true", TEST_WORKER_INSTALLED="true")
+    env.update(TEST_SANDBOX="true", TEST_PROVIDER_INSTALLED="true")
     result, commands = _production_run(tmp_path, env, "prod", "up")
     assert result.returncode == 0, result.stderr
     deploy = next(i for i, line in enumerate(commands) if "up -d --build" in line)
     assert "--wait --wait-timeout 900" in commands[deploy]
-    assert commands.index("worker-stop") < deploy < commands.index("worker-start")
+    assert deploy < commands.index("provider-smoke")
     if shared:
         healthy = next(i for i, line in enumerate(commands) if "https://juena.example/_stcore/health" in line)
-        assert deploy < healthy < commands.index("worker-start")
+        assert deploy < healthy < commands.index("provider-smoke")
     else:
         assert "--profile server" in commands[deploy]
         assert not any("-p juena-edge" in line for line in commands)
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
-def test_enabled_sandbox_requires_installed_worker_before_deployment(tmp_path: Path, shared: bool):
+def test_enabled_sandbox_requires_installed_provider_before_deployment(tmp_path: Path, shared: bool):
     env = _production_launcher(tmp_path, shared=shared)
     env["TEST_SANDBOX"] = "true"
     result, commands = _production_run(tmp_path, env, "prod", "up")
@@ -465,20 +424,19 @@ def test_enabled_sandbox_requires_installed_worker_before_deployment(tmp_path: P
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
-def test_disabling_execution_stops_the_installed_worker(tmp_path: Path, shared: bool):
+def test_disabled_execution_skips_provider_smoke(tmp_path: Path, shared: bool):
     env = _production_launcher(tmp_path, shared=shared)
-    env["TEST_WORKER_INSTALLED"] = "true"
+    env["TEST_PROVIDER_INSTALLED"] = "true"
     result, commands = _production_run(tmp_path, env, "prod", "up")
     assert result.returncode == 0, result.stderr
-    assert "worker-stop" in commands
-    assert "worker-start" not in commands
+    assert "provider-smoke" not in commands
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
-def test_down_stops_the_worker_before_its_database(tmp_path: Path, shared: bool):
+def test_down_leaves_independent_provider_running(tmp_path: Path, shared: bool):
     env = _production_launcher(tmp_path, shared=shared)
-    env["TEST_WORKER_INSTALLED"] = "true"
+    env["TEST_PROVIDER_INSTALLED"] = "true"
     result, commands = _production_run(tmp_path, env, "prod", "down")
     assert result.returncode == 0, result.stderr
-    assert commands.index("worker-stop") < len(commands) - 1
+    assert "provider-smoke" not in commands
     assert commands[-1].endswith(" down")

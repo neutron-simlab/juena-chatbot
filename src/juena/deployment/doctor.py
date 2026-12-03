@@ -31,30 +31,22 @@ def repository_report(manager, index) -> dict:
 
 
 def sandbox_report(config) -> dict:
-    """Report whether the sandbox job table exists and a worker is connected.
-
-    Args:
-        config: The application configuration.
-
-    Returns:
-        The report. On failure it holds the exception's type, never its message.
-    """
-    import psycopg
-    from juena_core.sandbox.jobs import (
-        WORKER_LOCK_CLASSID, WORKER_LOCK_OBJID, database_url,
-    )
-
+    """Check admission storage, the authenticated provider, and the staging quota."""
     report = {"enabled": config.SANDBOX_ENABLED}
+    if not config.SANDBOX_ENABLED:
+        return report
     try:
-        with psycopg.connect(database_url(config.DATABASE_URL), connect_timeout=5) as connection:
-            report["jobs_table_exists"] = connection.execute(
-                "SELECT to_regclass('public.sandbox_jobs') IS NOT NULL"
-            ).fetchone()[0]
-            report["worker_connected"] = bool(connection.execute(
-                "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = %s "
-                "AND objid = %s AND objsubid = 2 AND granted LIMIT 1",
-                (WORKER_LOCK_CLASSID, WORKER_LOCK_OBJID),
-            ).fetchone())
+        from opensandbox import SandboxManagerSync
+        from opensandbox.models.sandboxes import SandboxFilter
+        from juena_core.sandbox.opensandbox_run import active_workspaces, connection_config, storage_status
+        report.update(provider="OpenSandbox", image=config.OPENSANDBOX_IMAGE,
+                      slots=config.SANDBOX_CONCURRENCY, active=len(active_workspaces()))
+        report["quota"] = storage_status(config.OPENSANDBOX_STAGING_ROOT, config.SANDBOX_WORKSPACE_LIMIT_BYTES)
+        with SandboxManagerSync.create(connection_config()) as manager:
+            manager.list_sandbox_infos(SandboxFilter(page_size=1))
+        report["reachable"] = True
+        if not report["quota"]["bounded"]:
+            report["error_type"] = "UnboundedStorage"
     except Exception as exc:
         report["error_type"] = type(exc).__name__
     return report

@@ -51,6 +51,7 @@ RUN python -c "import pathlib, shutil; import jscatter; assert jscatter.version 
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin sandbox
 
+RUN install -d -o sandbox -g sandbox /workspace /workspace/outputs /workspace/.scratch
 WORKDIR /workspace
 USER sandbox
 
