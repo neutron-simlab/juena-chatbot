@@ -48,13 +48,7 @@ PROD_ENV_FILE="${PROD_ENV_FILE:-/etc/juena/juena.env}"
 PROD_PROXY_MODE="${PROD_PROXY_MODE:-auto}"
 PROD_EDGE_DIR="${PROD_EDGE_DIR:-/etc/juena-edge}"
 
-# Host-side DSN for the integration tests. Matches the development defaults in
-# env.example; override in the environment if you changed them. The integration
-# suite gets its own database on the same server -- see `ensure_test_database`.
-POSTGRES_USER="${POSTGRES_USER:-juena}"
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-juena-development-only}"
-POSTGRES_DB="${POSTGRES_DB:-juena}"
-POSTGRES_PORT="${POSTGRES_PORT:-5432}"
+# Read development database settings after loading .env in require_env.
 TEST_DATABASE_URL_OVERRIDE="${TEST_DATABASE_URL:-}"
 
 API_PORT="${API_PORT:-8080}"
@@ -408,6 +402,21 @@ report_langfuse_reachability() {
 cmd_up() { ## Start the full development stack (build if needed)
     require_env
     "${COMPOSE_DEV[@]}" config --quiet
+    case "$SANDBOX_ENABLED" in
+    1|[Tt]|[Tt][Rr][Uu][Ee]|[Yy]|[Yy][Ee][Ss]|[Oo][Nn])
+        "${COMPOSE_DEV[@]}" config --format json | python3 -c '
+import json, sys
+service = json.load(sys.stdin)["services"]["juena-chatbot"]
+env = service["environment"]
+missing = [k for k in ("OPENSANDBOX_DOMAIN", "OPENSANDBOX_API_KEY", "OPENSANDBOX_IMAGE") if not env.get(k)]
+stage = next((v for v in service["volumes"] if v["target"] == "/sandbox-selected"), {})
+if stage.get("type") != "bind" or stage.get("source") != env.get("OPENSANDBOX_HOST_STAGING_ROOT"):
+    missing.append("OPENSANDBOX_HOST_STAGING_ROOT (absolute shared staging directory)")
+if missing:
+    sys.exit("SANDBOX_ENABLED=true requires a configured OpenSandbox service. Set " + ", ".join(missing) + " in .env. See deploy/SANDBOX.md.")
+'
+    ;;
+    esac
     local build_option=--build arg
     for arg in "$@"; do
         if [ "$arg" = --no-build ]; then build_option=--no-build; fi
@@ -423,6 +432,11 @@ cmd_up() { ## Start the full development stack (build if needed)
 cmd_down() { ## Stop the development stack, keeping volumes
     require_env
     "${COMPOSE_DEV[@]}" down "$@"
+}
+
+cmd_sandbox_test() { ## Run the TIFF and Write/Run checks in the development chatbot
+    require_env
+    "${COMPOSE_DEV[@]}" exec -T juena-chatbot python -m juena.deployment.sandbox_check
 }
 
 cmd_build() { ## Rebuild the image without starting anything
@@ -812,7 +826,7 @@ cmd_prod_sandbox_setup() { ## Install the private OpenSandbox service and verify
     setup_production_sandbox
 }
 
-cmd_prod_sandbox_test() { ## Run a disposable TIFF comparison and download its results
+cmd_prod_sandbox_test() { ## Check TIFF comparison, script execution and artifact downloads
     configure_production_compose
     source "$REPO_ROOT/deploy/sandbox-production.sh"
     production_sandbox_check
