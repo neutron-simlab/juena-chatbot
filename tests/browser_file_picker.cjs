@@ -15,13 +15,13 @@ const UI = 'http://127.0.0.1:19623', API = 'http://127.0.0.1:19624';
   page.setDefaultTimeout(15000);
   const input = page.getByRole('textbox', { name: 'Type your message here...' });
   const option = name => page.getByRole('option', { name: new RegExp('^' + name) });
-  const label = name => page.locator('.st-key-juena-composer-files').getByRole('button', { name: new RegExp('^' + name) }).first();
   const caret = () => input.evaluate(box => [box.selectionStart, box.selectionEnd, document.activeElement === box]);
+  const messages = page.locator('[data-testid="stChatMessage"]');
   try {
     await page.goto(UI);
     await input.waitFor({ timeout: 60000 });  // A cold page imports the agent stack first.
 
-    // 1. Choose a file in the middle of a draft.
+    // 1. Choose a file in the middle of a draft: its token replaces what was typed.
     await input.fill('fit  using a Gaussian');
     await input.press('Home');
     for (let i = 0; i < 4; i++) await input.press('ArrowRight');
@@ -29,16 +29,14 @@ const UI = 'http://127.0.0.1:19623', API = 'http://127.0.0.1:19624';
     assert.equal(await input.inputValue(), 'fit @sca using a Gaussian', 'the token was typed mid-draft');
     await option('scan.csv').waitFor();
     await input.press('Enter');
-    await label('scan.csv').waitFor();
-    assert.equal(await input.inputValue(), 'fit using a Gaussian', 'choosing removed only the token');
-    assert.deepEqual(await caret(), [4, 4, true], 'the caret stayed where the token was');
-    await page.waitForTimeout(2500);  // The selection reruns the page.
-    assert.equal(await input.inputValue(), 'fit using a Gaussian', 'the rerun kept the unsent draft');
-    assert.deepEqual(await caret(), [4, 4, true], 'the rerun kept the caret and focus');
-    assert.equal(await page.locator('[data-testid="stChatMessage"]').count(), 0, 'nothing was sent');
-    await input.pressSequentially('@sca');
-    await page.getByText('No file matches “sca”.', { exact: true }).waitFor();  // Already selected: no duplicate.
-    await input.press('Escape');
+    assert.equal(await input.inputValue(), 'fit @scan.csv using a Gaussian', 'the file is named in the message');
+    assert.deepEqual(await caret(), [14, 14, true], 'the caret is after the token');
+    await page.waitForTimeout(2500);
+    assert.equal(await input.inputValue(), 'fit @scan.csv using a Gaussian', 'the draft stayed');
+    assert.deepEqual(await caret(), [14, 14, true], 'the caret and focus stayed');
+    assert.equal(await messages.count(), 0, 'nothing was sent');
+    assert.equal(await page.locator('.st-key-juena-composer-files').count(), 0, 'no labels above the message box');
+    assert.equal(await page.getByRole('listbox').count(), 0, 'the list closed');
 
     // 2. Switch chats while the listing is still pending.
     await input.fill('');
@@ -52,42 +50,17 @@ const UI = 'http://127.0.0.1:19623', API = 'http://127.0.0.1:19624';
     await page.waitForTimeout(1500);
     assert.equal(await option('scan.csv').count(), 0, 'old results are gone');
     assert.equal(await page.getByText('Listing files…', { exact: true }).count(), 0);
-    assert.equal(await label('scan.csv').count(), 0, 'the other chat has its own selection');
     await input.fill('');
     await input.pressSequentially('@');
     await option('spectrum.dat').waitFor();
     assert.equal(await option('scan.csv').count(), 0);
     await input.press('Escape');
 
-    // 3. A refresh clears the selection; the file can be added again with @.
+    // 3. Enter while files are still being listed keeps the draft; after
+    // Escape, Enter sends the message as written.
     await page.getByRole('combobox').first().click();
     await page.getByRole('option', { name: 'one', exact: true }).click();
-    await label('scan.csv').waitFor();
-    await page.reload();
-    await input.waitFor();
-    assert.equal(await label('scan.csv').count(), 0);
-    await input.pressSequentially('@sca');
-    await option('scan.csv').waitFor();
-    await input.press('Escape');
-    const messages = page.locator('[data-testid="stChatMessage"]');
-
-    // 4. Escape while a chosen file is still being selected cancels the choice.
-    await input.fill('');
-    await input.pressSequentially('fit @sca');
-    await option('scan.csv').waitFor();
-    await page.request.post(`${API}/test/hold/selection`);
-    await input.press('Enter');
-    await page.getByText('Selecting…', { exact: true }).waitFor();
-    await input.press('Escape');
-    assert.equal(await page.getByRole('listbox').count(), 0, 'Escape closed the list');
-    await page.request.post(`${API}/test/release`);
-    await page.waitForTimeout(2500);
-    assert.equal(await input.inputValue(), 'fit @sca', 'the cancelled choice kept the draft');
-    assert.equal(await label('scan.csv').count(), 0, 'the cancelled choice selected nothing');
-    assert.equal(await messages.count(), 0, 'nothing was sent');
-
-    // 5. Enter while files are still being listed keeps the draft; after
-    // Escape, Enter sends the message as written.
+    await page.locator('section[data-conversation="one"]').waitFor();
     await input.fill('');
     await page.request.post(`${API}/test/hold/listing`);
     await input.pressSequentially('fit @sca');

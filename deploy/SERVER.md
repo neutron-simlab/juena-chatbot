@@ -74,7 +74,7 @@ sudo install -d -m 2770 /var/lib/juena-sandbox/workspaces
 sudo install -m 0600 deploy/server.env.example /etc/juena/juena.env
 ```
 
-The application owns the workspace. OpenSandbox receives copies of selected files in a separate staging directory.
+The application owns the workspace. OpenSandbox receives copies of each analysis's inputs in a separate staging directory.
 These commands initialize a new host. Do not overwrite an existing environment
 with the example file or reset an installed worker's directory permissions.
 

@@ -48,7 +48,7 @@ are optional. See [personal API keys](deploy/PERSONAL-API-KEYS.md) for the steps
 Try a question such as “How do I fit a sphere model with jscatter?” or upload
 a data file and describe the plot you need. Repository questions require the
 administrator to have indexed the relevant repositories; code execution requires
-OpenSandbox to be enabled. Upload the files for your analysis or choose **Use in analysis** in the Files panel. Your originals are read-only during computation.
+OpenSandbox to be enabled. Files uploaded to a chat stay available to its later analyses; type `@` in the message box to name a particular file. Your originals are read-only during computation.
 
 **To run a development copy**, follow [Local development](deploy/LOCAL-DEVELOPMENT.md).
 It covers macOS, Linux, and Windows through WSL, including the required tools,

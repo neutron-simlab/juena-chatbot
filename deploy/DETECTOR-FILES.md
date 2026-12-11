@@ -4,10 +4,9 @@ Upload `.tif` or `.tiff` detector images through the chat composer. JüNA gives 
 TIFF uploads an automatic first look unless you ask to store them only: a preview
 of page 0, image dimensions, pixel type, page count, metadata, and basic numerical
 statistics. The original stays in the conversation's Files panel for downloading
-and later analysis. It also stays selected for the chat's next messages, shown as a
-label above the message box, until you remove it with ×. After a page refresh,
-type `@` and part of its name in the message box, or choose **Use in analysis**
-in the Files panel, to select it again.
+and later analysis: later messages in the chat can analyse it without uploading it
+again, within the limits below. To make sure an analysis uses a particular file,
+type `@` and part of its name in the message box.
 Inspection requires the execution sandbox to be enabled.
 
 Text-based `.dat` files are also accepted for numerical data or instrument output.
@@ -32,6 +31,7 @@ imperfect.
 | Combined attachment bytes per message | 96 MiB |
 | Pixels per decoded TIFF plane | 16,777,216 |
 | Decoded input arrays per analysis | 128 MiB |
+| Inputs per analysis | 256 MiB; 100 uploads that are not named with `@` |
 
 The first release supports ordinary grayscale single-page and multi-page TIFFs,
 including small BigTIFF files, integer pixels up to 32 bits, and 32/64-bit floating

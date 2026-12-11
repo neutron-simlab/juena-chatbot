@@ -92,30 +92,40 @@ async def check_analysis():
     from juena_core.server.agent.runtime_model_middleware import RuntimeModelContext
     from juena_core.sandbox.opensandbox_backend import OpenSandboxBackend
     from juena_core.sandbox.opensandbox_run import OpenSandboxRun
-    from juena_core.sandbox.selection import snapshot
+    from juena_core.sandbox.selection import analysis_inputs, mention_for
     from juena_core.server.run_control import RunControl
 
     user, thread = str(uuid4()), str(uuid4())
     control = RunControl(user_id=user, thread_id=thread)
     files = get_filesystem().for_thread(user, thread)
     store = get_artifact_store()
-    selected = []
+    # Two uploads, and a third file outside the uploads folder that the
+    # message does not name, so it must stay out of the sandbox.
+    selected = ["/workspace/uploads/frame-0.tif", "/workspace/uploads/frame-1.tif", "/workspace/notes/frame-2.tif"]
+    revisions = {}
     with files.guard():
         files.ensure()
-        for index, value in enumerate((7, 12, 55)):
+        for path, value in zip(selected, (7, 12, 55)):
             buffer = BytesIO()
             Image.new("L", (3, 2), value).save(buffer, "TIFF")
-            path = f"/workspace/uploads/frame-{index}.tif"
             files.store.put(files.workspace_id, path, buffer.getvalue(), create=True)
-            selected.append(path)
-    revisions = snapshot(files, [], selected[:2])
-    run = OpenSandboxRun(control, files, revisions)
+            revisions[path] = hashlib.sha256(buffer.getvalue()).hexdigest()
+    del revisions[selected[2]]
+    with files.guard(shared=True):
+        plan = analysis_inputs(files, " and ".join(mention_for(path) for path in selected[:2]))
+    assert plan.named == selected[:2]
+    run = OpenSandboxRun(control, files, plan.inputs())
     control.analysis_run = run
     script = """
 import json, os, socket, sys
 from pathlib import Path
 paths = sys.argv[1:3]
-assert all(os.statvfs(p).f_flag & os.ST_RDONLY for p in paths)
+assert all(os.statvfs(p).f_flag & os.ST_RDONLY for p in [*paths, '/workspace/uploads'])
+try:
+    open('/workspace/uploads/written.txt', 'w')
+    raise SystemExit('the uploads folder is writable')
+except OSError:
+    pass
 assert not Path(sys.argv[3]).exists()
 assert os.getuid() != 0 and not Path('/var/run/docker.sock').exists()
 assert not os.getenv('DATABASE_URL') and not os.getenv('OPENSANDBOX_API_KEY')
@@ -156,8 +166,8 @@ with socket.socket() as sock:
             assert all(hashlib.sha256(files.read(path, {})).hexdigest() == rev for path, rev in revisions.items())
             for path in report["outputs"].values():
                 assert files.read(path, {}) == outputs[path.rsplit("/", 1)[1]]
-        print("OpenSandbox TIFF comparison passed: selected read-only files, isolated execution, "
-              "mean difference 5, three downloaded artifacts, source hashes preserved.")
+        print("OpenSandbox TIFF comparison passed: read-only uploads folder, unnamed files absent, isolated "
+              "execution, mean difference 5, three downloaded artifacts, source hashes preserved.")
         await check_plot(context, store)
     finally:
         await asyncio.to_thread(run.close)

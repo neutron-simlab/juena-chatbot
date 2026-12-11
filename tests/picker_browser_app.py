@@ -16,7 +16,7 @@ from juena_core.ui.filesystem import render_filesystem
 from app.chat_interface import render_chat_interface
 from picker_fixture_api import start_fixture_api
 
-# Labels and the picker are drawn only with analysis on; nothing here executes.
+# The picker is drawn only with analysis on; nothing here executes.
 global_config.SANDBOX_ENABLED = True
 api = st.cache_resource(start_fixture_api)()
 st.session_state.setdefault("client", BaseAgentClient(api, agent="juena", timeout=5))
