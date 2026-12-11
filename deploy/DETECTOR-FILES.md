@@ -4,9 +4,11 @@ Upload `.tif` or `.tiff` detector images through the chat composer. JüNA gives 
 TIFF uploads an automatic first look unless you ask to store them only: a preview
 of page 0, image dimensions, pixel type, page count, metadata, and basic numerical
 statistics. The original stays in the conversation's Files panel for downloading
-and later analysis. To use it again, open it in the Files panel and choose
-**Use in analysis** before sending the next message. The composer lists the
-files selected for reuse. Inspection requires the execution sandbox to be enabled.
+and later analysis. It also stays selected for the chat's next messages, shown as a
+label above the message box, until you remove it with ×. After a page refresh,
+type `@` and part of its name in the message box, or choose **Use in analysis**
+in the Files panel, to select it again.
+Inspection requires the execution sandbox to be enabled.
 
 Text-based `.dat` files are also accepted for numerical data or instrument output.
 They must contain UTF-8 text. The extension alone does not specify columns or units;
