@@ -13,8 +13,10 @@ import streamlit as st
 
 from juena_core.llms_providers import format_model_name, get_available_models, get_default_model
 
-#: Keys of the composer box and its toolbar row, used by the composer styles.
+#: Keys of the composer box, its row of analysis files and its toolbar row,
+#: used by the composer styles.
 COMPOSER_KEY = "juena-composer"
+COMPOSER_FILES_KEY = "juena-composer-files"
 COMPOSER_TOOLS_KEY = "juena-composer-tools"
 #: The thinking levels by id, as the composer labels them. The ids are core's
 #: ``ThinkingLevel``; what each level does is defined in ``juena.agents.levels``.

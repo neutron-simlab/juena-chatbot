@@ -594,3 +594,135 @@ def test_only_a_failed_sandbox_run_adds_a_line(monkeypatch, state, written) -> N
     assert activity.write.called is written
     if written:
         activity.write.assert_called_once_with(backend.STATUS_LABELS[state])
+
+
+SCAN = "/workspace/uploads/scan.csv"
+FIT = "/workspace/fit.py"
+
+
+def _compose(monkeypatch, *, selection, changed=None, running=False, sandbox=True,
+             submission=None, thread_id="thread-1"):
+    """Draw the chat page once and record the composer's calls in order."""
+    from juena_core.ui import filesystem
+
+    chat_interface = _import_chat_interface(monkeypatch)
+    monkeypatch.setattr(chat_interface.global_config, "SANDBOX_ENABLED", sandbox)
+    monkeypatch.setattr(chat_interface, "render_sandbox_interrupt", Mock(return_value=False))
+    if running:
+        monkeypatch.setattr(chat_interface, "get_stream_controller", lambda: SimpleNamespace(
+            active=True, thread_id=thread_id, run={"state": "running", "run_id": "r"}))
+    calls = []
+    session_state = _SessionState(
+        client=Mock(), messages=[ChatMessage(type="ai", content="The mean is 4.")],
+        welcome_initialized=True, thread_id=thread_id, user={"chat_ready": True},
+        selected_provider="openai", selected_model="gpt-4o-mini", show_system_messages=False,
+        analysis_selection=selection, analysis_changed=changed or {},
+    )
+
+    def container(**kwargs):
+        if kwargs.get("key"):  # The transcript's container has none.
+            calls.append(("container", kwargs["key"]))
+        return _DummyContext()
+
+    def button(label, **kwargs):
+        calls.append(("button", label, kwargs))
+        return False
+
+    def chat_input(**kwargs):
+        calls.append(("chat_input",))
+        return submission
+
+    error = Mock()
+    fake_st = SimpleNamespace(session_state=session_state, container=container, button=button,
+                              chat_input=chat_input, caption=Mock(), error=error)
+    monkeypatch.setattr(chat_interface, "st", fake_st)
+    monkeypatch.setattr(filesystem, "st", SimpleNamespace(session_state=session_state))
+    for name in ("render_header_with_logo", "render_chat_input_styles", "render_message"):
+        monkeypatch.setattr(chat_interface, name, Mock())
+    monkeypatch.setattr(chat_interface, "render_starter_topics", Mock(return_value=None))
+    start = Mock()
+    monkeypatch.setattr(chat_interface, "start_response", start)
+    chat_interface.render_chat_interface()
+    return SimpleNamespace(calls=calls, state=session_state, start=start, error=error,
+                           buttons=[call for call in calls if call[0] == "button"])
+
+
+def test_selected_files_are_labels_above_the_message_box(monkeypatch) -> None:
+    page = _compose(monkeypatch, selection={"thread-1": {SCAN: "a" * 64, "/workspace/__init__.py": "b" * 64}})
+    composer = [call[0] if call[0] != "container" else call[1] for call in page.calls]
+    assert composer == ["juena-composer", "juena-composer-files", "button", "button", "chat_input"]
+    (_, scan_label, scan), (_, init_label, _) = page.buttons
+    assert (scan_label, init_label) == ("scan.csv", r"\_\_init\_\_.py")
+    assert scan["icon"] == ":material/close:" and scan["icon_position"] == "right"
+    assert scan["disabled"] is False
+    assert "It stays in Files" in scan["help"]
+
+
+def test_the_label_row_is_drawn_even_without_files_so_the_draft_keeps_its_place(monkeypatch) -> None:
+    page = _compose(monkeypatch, selection={"thread-2": {SCAN: "a" * 64}})
+    assert [call[:2] for call in page.calls] == [
+        ("container", "juena-composer"), ("container", "juena-composer-files"), ("chat_input",)]
+
+
+def test_no_label_row_without_the_sandbox(monkeypatch) -> None:
+    page = _compose(monkeypatch, sandbox=False, selection={"thread-1": {SCAN: "a" * 64}})
+    assert ("container", "juena-composer-files") not in page.calls
+    assert page.buttons == []
+
+
+def test_x_removes_only_that_file_and_only_in_this_chat(monkeypatch) -> None:
+    selection = {"thread-1": {SCAN: "a" * 64, FIT: "b" * 64}, "thread-2": {SCAN: "a" * 64}}
+    page = _compose(monkeypatch, selection=selection)
+    scan = next(kwargs for _, label, kwargs in page.buttons if label == "scan.csv")
+    scan["on_click"](*scan["args"])
+    assert page.state.analysis_selection == {"thread-1": {FIT: "b" * 64}, "thread-2": {SCAN: "a" * 64}}
+
+
+def test_labels_are_fixed_while_a_response_runs(monkeypatch) -> None:
+    page = _compose(monkeypatch, running=True, selection={"thread-1": {SCAN: "a" * 64}})
+    assert [kwargs["disabled"] for _, _, kwargs in page.buttons] == [True]
+
+
+def test_a_changed_file_offers_its_updated_version_and_a_gone_one_only_removal(monkeypatch) -> None:
+    page = _compose(monkeypatch, selection={"thread-1": {SCAN: "1" * 64, FIT: "f" * 64}},
+                    changed={"thread-1": {SCAN: "2" * 64, FIT: None}})
+    labels = [label for _, label, _ in page.buttons]
+    assert labels == ["scan.csv changed", "Use updated version", "fit.py is no longer available"]
+    update = page.buttons[1][2]
+    update["on_click"](*update["args"])
+    assert page.state.analysis_selection["thread-1"] == {SCAN: "2" * 64, FIT: "f" * 64}
+    assert page.state.analysis_changed["thread-1"] == {FIT: None}
+
+
+def test_two_files_with_one_name_show_their_folders(monkeypatch) -> None:
+    page = _compose(monkeypatch, selection={"thread-1": {SCAN: "a" * 64, "/workspace/raw/scan.csv": "b" * 64}})
+    assert [label for _, label, _ in page.buttons] == ["uploads/scan.csv", "raw/scan.csv"]
+
+
+def test_switching_chats_and_back_keeps_each_chats_selection(monkeypatch) -> None:
+    import app.sidebar as sidebar
+
+    selection = {"thread-1": {SCAN: "a" * 64}, "thread-2": {FIT: "b" * 64}}
+    page = _compose(monkeypatch, selection=selection)
+    storage = SimpleNamespace(load_messages=lambda thread_id: [])
+    monkeypatch.setattr(sidebar, "st", SimpleNamespace(session_state=page.state, query_params={}))
+    sidebar._activate_chat(storage, "thread-2")
+    assert page.state.thread_id == "thread-2"
+    sidebar._activate_chat(storage, "thread-1")
+    assert page.state.analysis_selection == {"thread-1": {SCAN: "a" * 64}, "thread-2": {FIT: "b" * 64}}
+    again = _compose(monkeypatch, selection=page.state.analysis_selection)
+    assert [label for _, label, _ in again.buttons] == ["scan.csv"]
+
+
+def test_a_message_over_the_analysis_file_limit_is_refused_before_it_is_sent(monkeypatch) -> None:
+    selection = {"thread-1": {f"/workspace/data/{index}.csv": f"{index:064x}" for index in range(15)}}
+    pdf = SimpleNamespace(name="paper.pdf", size=100)
+    page = _compose(monkeypatch, selection=selection,
+                    submission=SimpleNamespace(text="compare these", files=[pdf]))
+    page.start.assert_not_called()
+    assert [message.content for message in page.state.messages] == ["The mean is 4."]
+    assert "at most 16 files" in page.error.call_args.args[0]
+
+    one_more = _compose(monkeypatch, selection=selection,
+                        submission=SimpleNamespace(text="compare these", files=[SimpleNamespace(name="b.csv", size=10)]))
+    one_more.start.assert_called_once()
