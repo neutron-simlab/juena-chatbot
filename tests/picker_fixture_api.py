@@ -33,8 +33,7 @@ def start_fixture_api():
     api = FastAPI()
     api.add_middleware(CORSMiddleware, allow_origins=[UI], allow_credentials=True,
                        allow_methods=["GET", "PUT"], allow_headers=["Content-Type"])
-    # A held request waits until /test/release: "listing" holds folder listings,
-    # "selection" holds the revision lookup that choosing a file makes.
+    # A held folder listing waits until /test/release.
     gate: dict = {"held": None, "suffix": None}
 
     def principal(request: Request):
@@ -86,7 +85,7 @@ def start_fixture_api():
 
     @api.post("/test/hold/{what}")
     async def hold(what: str):
-        gate["suffix"] = {"listing": "/filesystem", "selection": "/filesystem/analysis-file"}[what]
+        gate["suffix"] = {"listing": "/filesystem"}[what]
         gate["held"] = asyncio.Event()
         return {"ok": True}
 

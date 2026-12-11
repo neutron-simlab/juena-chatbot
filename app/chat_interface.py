@@ -9,22 +9,19 @@ enforces before a message joins the transcript, and the strings that describe
 this deployment's sandbox to the person approving a command.
 """
 
-import re
-from pathlib import PurePosixPath
 from typing import Any
 from uuid import uuid4
 
 import streamlit as st
 
 from juena.clients.client import AgentClientError
-from juena_core.sandbox.selection import MAX_SELECTED_FILES
+from juena_core.sandbox.selection import mention_for
 from juena_core.schema.server import ChatMessage
 from juena_core.schema.upload_limits import (
     CHAT_INPUT_MAX_CHARS,
     validate_attachments,
 )
 from juena.uploads import UPLOAD_POLICY
-from juena_core.ui.filesystem import remove_analysis_file, select_analysis_file
 from juena_core.ui.streaming import (
     ApprovalCard,
     render_pending_interrupt,
@@ -40,7 +37,7 @@ from app.ui_components import (
     reset_rendered_artifacts,
 )
 from juena.core.config import global_config
-from app.composer import COMPOSER_FILES_KEY, COMPOSER_KEY, render_composer_tools
+from app.composer import COMPOSER_KEY, render_composer_tools
 from juena_core.ui.run_stream import get_stream_controller, start_response
 
 
@@ -191,90 +188,6 @@ def _attachment_errors(attachments: list[Any]) -> list[str]:
     )
 
 
-def _selection_errors(attachments: list[Any]) -> list[str]:
-    """Refuse a message that would give analysis more files than one run takes.
-
-    The server refuses it too, but only after it has saved the uploads and the
-    message is already in the transcript.
-    """
-
-    if not global_config.SANDBOX_ENABLED:
-        return []
-    selected = st.session_state.get("analysis_selection", {}).get(st.session_state.thread_id, {})
-    # A PDF also gives analysis its Markdown conversion.
-    uploads = sum(
-        2 if str(getattr(attachment, "name", "")).lower().endswith(".pdf") else 1
-        for attachment in attachments
-    )
-    if len(selected) + uploads <= MAX_SELECTED_FILES:
-        return []
-    return [
-        f"A message can give analysis at most {MAX_SELECTED_FILES} files. "
-        "Remove some with × before sending."
-    ]
-
-
-def _plain(text: str) -> str:
-    """Escape Markdown, so a label shows a file name such as `__init__.py` as it is."""
-
-    return re.sub(r"([\\`*_~\[\]()$<>#|!{}])", r"\\\1", text)
-
-
-def _render_analysis_files(*, running: bool) -> None:
-    """Draw the files this chat's next message gives to analysis, as labels.
-
-    The selection lasts for the chat during this browser session: an accepted
-    upload joins it, as do files chosen with `@` or *Use in analysis*. A label's ×
-    leaves its file out of the next message; the file stays in Files. A file
-    that changed after it was selected offers its current version.
-
-    The row is drawn even when empty, so the message box under it keeps its
-    place. When the first label appeared in a row that did not exist before,
-    the browser test saw the message box rebuilt and its unsent draft lost.
-
-    Args:
-        running: Whether a response is running. The labels are then fixed,
-            because the server's acknowledgement of that response is merged
-            into them.
-    """
-
-    thread_id = st.session_state.thread_id
-    selection = st.session_state.get("analysis_selection", {}).get(thread_id, {})
-    changed = st.session_state.get("analysis_changed", {}).get(thread_id, {})
-    names = [PurePosixPath(path).name for path in selection]
-    with st.container(key=COMPOSER_FILES_KEY, horizontal=True, gap="small", vertical_alignment="center"):
-        for path in list(selection):
-            name = PurePosixPath(path).name
-            if names.count(name) > 1:
-                name = path.removeprefix("/workspace/")
-            if path not in changed:
-                label = name
-            elif changed[path] is None:
-                label = f"{name} is no longer available"
-            else:
-                label = f"{name} changed"
-            st.button(
-                _plain(label),
-                key=f"analysis-remove:{thread_id}:{path}",
-                help=f"Remove {_plain(path)} from analysis. It stays in Files.",
-                on_click=remove_analysis_file,
-                args=(thread_id, path),
-                type="tertiary",
-                icon=":material/close:",
-                icon_position="right",
-                disabled=running,
-            )
-            if changed.get(path):
-                st.button(
-                    "Use updated version",
-                    key=f"analysis-update:{thread_id}:{path}",
-                    help=f"Analyse the current content of {_plain(path)}.",
-                    on_click=select_analysis_file,
-                    args=(thread_id, path, changed[path]),
-                    disabled=running,
-                )
-
-
 def _chat_input_kwargs() -> dict[str, Any]:
     """Return keyword arguments for the main Streamlit chat input."""
 
@@ -331,15 +244,15 @@ def render_chat_interface() -> None:
     # drawn here it would sit under the composer until the post-stream rerun.
     mention = st.session_state.pop("filesystem_mention", None)
     if mention and mention["thread_id"] == st.session_state.thread_id:
-        st.session_state["chat_prompt"] = f"Please look at `{mention['path']}`: "
+        # Named with @, the file is also given to this message's analysis.
+        token = mention_for(mention["path"]) if global_config.SANDBOX_ENABLED else None
+        st.session_state["chat_prompt"] = f"Please look at {token or '`' + mention['path'] + '`'}: "
     if draft := st.session_state.pop("steering_draft", None):
         st.session_state["chat_prompt"] = draft["text"]
     starter_prompt: str | None = None
     # One composer box: the message input, with the level and model for the
     # next message in a row under it.
     with st.container(key=COMPOSER_KEY):
-        if global_config.SANDBOX_ENABLED:
-            _render_analysis_files(running=running)
         submission = st.chat_input(**_chat_input_kwargs())
         render_composer_tools(disabled=running)
     if st.session_state.client and not st.session_state.messages:
@@ -383,7 +296,7 @@ def render_chat_interface() -> None:
     # Refuse bad uploads before the message joins the transcript. The server
     # enforces the same limits, but by the time its error arrives over SSE the
     # user's message is already rendered and stuck in the history.
-    if upload_errors := _attachment_errors(attachments) + _selection_errors(attachments):
+    if upload_errors := _attachment_errors(attachments):
         for error in upload_errors:
             st.error(error)
         return

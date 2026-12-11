@@ -14,7 +14,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from app.composer import COMPOSER_FILES_KEY, COMPOSER_KEY, COMPOSER_TOOLS_KEY
+from app.composer import COMPOSER_KEY, COMPOSER_TOOLS_KEY
 from juena_core.ui.components import (
     PLOT_PREVIEW_WIDTH_PX,
     RENDERED_ARTIFACTS_KEY,
@@ -125,8 +125,7 @@ def render_chat_input_styles() -> None:
 
     The box takes the input's border and focus colour, so the input draws no
     box of its own inside it. The toolbar controls keep Streamlit's own focus
-    outlines. Above the input, the files given to analysis show as small
-    labels; their row takes no space while it is empty.
+    outlines.
     """
     st.markdown(
         f"""
@@ -167,23 +166,6 @@ def render_chat_input_styles() -> None:
             border-color: transparent;
             background: transparent;
             box-shadow: none;
-        }}
-
-        .st-key-{COMPOSER_FILES_KEY} {{
-            padding: 0.25rem 0.25rem 0;
-        }}
-
-        .st-key-{COMPOSER_FILES_KEY}:not(:has(button)) {{
-            display: none;
-        }}
-
-        .st-key-{COMPOSER_FILES_KEY} button {{
-            min-height: 1.625rem;
-            padding: 0 0.5rem;
-            border: 1px solid var(--composer-border);
-            border-radius: 0.8125rem;
-            background: #f4f4f5;
-            font-size: 0.8125rem;
         }}
 
         .st-key-{COMPOSER_TOOLS_KEY} {{

@@ -121,8 +121,9 @@ app = create_app(
     # put in an objective, not what to do.
     closing_note=(
         "Conversation files are shared under `/workspace`; uploads are in `/workspace/uploads`. "
-        "Execution can open only this turn’s uploads and files selected for analysis. Name "
-        "the paths a specialist needs in the objective you send it."
+        "Execution can read this chat’s eligible uploads under `/workspace/uploads`, within the "
+        "analysis limits, and the files the user names with @. Name the paths a specialist needs "
+        "in the objective you send it."
     ),
     title="juena",
     version="1.0.0",
