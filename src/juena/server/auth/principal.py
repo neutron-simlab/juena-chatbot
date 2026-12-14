@@ -18,7 +18,7 @@ from juena_core.server.identity import (
     revoke_auth_session,
     revoke_sessions_for_subject,
     session_principal,
-    upsert_principal,
+    upsert_principal_with_creation,
 )
 
 from juena.server.auth.saml import SamlIdentity
@@ -32,6 +32,7 @@ __all__ = [
     "revoke_sessions_for_subject",
     "session_principal",
     "upsert_saml_user",
+    "upsert_saml_user_with_creation",
 ]
 
 
@@ -46,7 +47,26 @@ async def upsert_saml_user(session: AsyncSession, identity: SamlIdentity) -> Pri
         The user, as core's ``Principal``.
     """
 
-    return await upsert_principal(
+    user, _ = await upsert_saml_user_with_creation(session, identity)
+    return user
+
+
+async def upsert_saml_user_with_creation(
+    session: AsyncSession, identity: SamlIdentity
+) -> tuple[Principal, bool]:
+    """:func:`upsert_saml_user`, also saying whether this call created the row.
+
+    Sign-in uses the flag to log a first sign-in, once its commit succeeds.
+
+    Args:
+        session: Database session.
+        identity: The verified SAML identity.
+
+    Returns:
+        The user, as core's ``Principal``, and whether the row is new.
+    """
+
+    return await upsert_principal_with_creation(
         session,
         subject=identity.subject,
         issuer=identity.issuer,

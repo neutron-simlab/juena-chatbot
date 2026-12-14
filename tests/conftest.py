@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import logging
 import os
 import subprocess
 import textwrap
@@ -148,3 +150,33 @@ def langfuse_capture(monkeypatch):
     langfuse_tracing.start_langfuse(client)
     yield _LangfuseCapture(client, exporter)
     client.shutdown()
+
+
+@pytest.fixture
+def log_output():
+    """Read what loggers' own handlers write, fully formatted.
+
+    ``log_output(logger, ...)`` returns a buffer holding the lines core's
+    handlers write, after redaction and with ``[req=… user=…]``: the text an
+    administrator reads, not the log record. Only core's handlers, known by
+    their formatter, are redirected; pytest's capture handlers are left alone.
+    """
+
+    from juena_core.log import RedactingFormatter
+
+    redirected: list[tuple[logging.StreamHandler, object]] = []
+
+    def capture(*loggers: logging.Logger) -> io.StringIO:
+        buffer = io.StringIO()
+        for logger in loggers:
+            for handler in logger.handlers:
+                if isinstance(handler, logging.StreamHandler) and isinstance(
+                    handler.formatter, RedactingFormatter
+                ):
+                    redirected.append((handler, handler.setStream(buffer)))
+        return buffer
+
+    yield capture
+    for handler, stream in reversed(redirected):
+        if stream is not None:
+            handler.setStream(stream)

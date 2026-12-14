@@ -300,3 +300,47 @@ async def test_provider_check_uses_fixed_endpoint_and_redacts_errors(monkeypatch
     assert len(requests) == 1
     assert requests[0].headers["authorization"] == "Bearer fake-secret"
     assert requests[0].url.path.endswith("/models" if service == "blablador" else "/usage")
+
+
+class _KeyRequest:
+    """What ``save_key`` and ``remove_key`` read from the browser request."""
+
+    def __init__(self) -> None:
+        self.headers = {"origin": "http://localhost:9501"}
+        self.cookies = {"juena_session": "opaque-token"}
+
+    async def json(self):
+        return payload(key="SENTINEL-PERSONAL-KEY")
+
+
+@pytest.mark.asyncio
+async def test_key_changes_are_logged_by_service_and_never_with_the_key(monkeypatch, log_output):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException, Response
+    from juena_core.log import SECURITY_LOGGER, get_logger
+
+    from juena.server import credential_endpoints
+
+    async def change_key(session, **fields):
+        return {"blablador": {"available": fields["key"] is not None}}
+
+    async def refused(session, **fields):
+        raise keys.CredentialError("Key rejected", code="credential_invalid", status=400)
+
+    monkeypatch.setattr(global_config, "UI_PUBLIC_URL", "http://localhost:9501")
+    monkeypatch.setattr(credential_endpoints, "change_key", change_key)
+    user = SimpleNamespace(id="user-1")
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    await credential_endpoints.save_key("blablador", _KeyRequest(), Response(), user, None)
+    await credential_endpoints.remove_key("blablador", _KeyRequest(), Response(),
+                                          keys.service_endpoint("blablador"), user, None)
+    monkeypatch.setattr(credential_endpoints, "change_key", refused)
+    with pytest.raises(HTTPException):
+        await credential_endpoints.save_key("blablador", _KeyRequest(), Response(), user, None)
+
+    saved, deleted = security_log.getvalue().splitlines()
+    assert "INFO - credential.saved user_id=user-1 service=blablador" in saved
+    assert "INFO - credential.deleted user_id=user-1 service=blablador" in deleted
+    assert "SENTINEL-PERSONAL-KEY" not in security_log.getvalue()
