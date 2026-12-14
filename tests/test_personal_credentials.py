@@ -300,3 +300,116 @@ async def test_provider_check_uses_fixed_endpoint_and_redacts_errors(monkeypatch
     assert len(requests) == 1
     assert requests[0].headers["authorization"] == "Bearer fake-secret"
     assert requests[0].url.path.endswith("/models" if service == "blablador" else "/usage")
+
+
+class _Session:
+    """What ``change_key`` uses of a database session, holding one saved key or none."""
+
+    def __init__(self, row=None) -> None:
+        self.row = row
+        self.commits = 0
+
+    async def scalar(self, statement):
+        return True  # the account is active
+
+    async def get(self, model, key):
+        return self.row
+
+    async def delete(self, row):
+        self.row = None
+
+    def add(self, row):
+        self.row = row
+
+    async def commit(self):
+        self.commits += 1
+
+
+@pytest.fixture
+def key_change(monkeypatch, log_output):
+    """``change_key`` with the provider check, session check and status read stubbed."""
+
+    from juena_core.log import SECURITY_LOGGER, get_logger
+
+    async def passes(*args):
+        pass
+
+    async def status_fails(session, user_id):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(keys, "check_key", passes)
+    monkeypatch.setattr(keys, "_require_live_session", passes)
+    monkeypatch.setattr(keys, "credential_status", status_fails)
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    async def change(session, key):
+        await keys.change_key(session, user_id=uuid4(), session_token="opaque-token", service="blablador",
+                              endpoint=keys.service_endpoint("blablador"), key=key)
+
+    return change, security_log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_before,key,event", [
+    (False, "SENTINEL-PERSONAL-KEY", "credential.saved"),
+    (True, "SENTINEL-PERSONAL-KEY", "credential.saved"),
+    (True, None, "credential.deleted"),
+], ids=["save", "replace", "delete"])
+async def test_a_committed_key_change_is_logged_even_if_reading_the_status_fails(key_change, saved_before, key,
+                                                                                 event):
+    change, security_log = key_change
+    session = _Session(UserAPICredential(user_id=uuid4(), service="blablador") if saved_before else None)
+
+    with pytest.raises(RuntimeError):
+        await change(session, key)
+
+    assert session.commits == 1
+    lines = security_log.getvalue().splitlines()
+    assert len(lines) == 1 and f"INFO - {event} user_id=" in lines[0] and "service=blablador" in lines[0]
+    assert "SENTINEL-PERSONAL-KEY" not in security_log.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_removing_a_key_that_is_not_saved_logs_nothing(key_change):
+    change, security_log = key_change
+
+    with pytest.raises(RuntimeError):
+        await change(_Session(), None)
+
+    assert security_log.getvalue() == ""
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_logs_nothing(key_change, monkeypatch):
+    change, security_log = key_change
+
+    async def refused(*args):
+        raise keys.CredentialError("Key rejected", code="credential_invalid", status=400)
+
+    monkeypatch.setattr(keys, "check_key", refused)
+    session = _Session()
+    with pytest.raises(keys.CredentialError):
+        await change(session, "SENTINEL-PERSONAL-KEY")
+
+    assert session.commits == 0
+    assert security_log.getvalue() == ""
+
+
+@pytest.mark.asyncio
+async def test_the_api_logs_only_key_changes_that_happened(account_api, log_output):
+    from juena_core.log import SECURITY_LOGGER, get_logger
+
+    client, ((alice, _), _) = account_api
+    path = "/auth/me/credentials/tavily"
+    endpoint = {"endpoint": keys.service_endpoint("tavily")}
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    assert (await client.delete(path, params=endpoint)).status_code == 200
+    assert security_log.getvalue() == ""
+    assert (await client.put(path, json=payload("tavily", "SENTINEL-PERSONAL-KEY"))).status_code == 200
+    assert (await client.delete(path, params=endpoint)).status_code == 200
+
+    saved, deleted = security_log.getvalue().splitlines()
+    assert f"credential.saved user_id={alice.id} service=tavily" in saved
+    assert f"credential.deleted user_id={alice.id} service=tavily" in deleted
+    assert "SENTINEL-PERSONAL-KEY" not in security_log.getvalue()

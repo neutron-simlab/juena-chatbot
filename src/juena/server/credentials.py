@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from juena.core.config import global_config
+from juena_core.log import security_event
 from juena_core.server.database.connection import get_session_factory
 from juena_core.server.database.models import AuthSession, User, utc_now
 from juena_core.server.identity import hash_session_token
@@ -213,9 +214,11 @@ async def change_key(session: AsyncSession, *, user_id: UUID, session_token: str
     # Logout may have happened while the upstream check was running.
     await _require_live_session(session, user_id, session_token)
     row = await session.get(UserAPICredential, (user_id, service))
+    event = None
     if key is None:
         if row is not None:
             await session.delete(row)
+            event = "credential.deleted"
     else:
         if row is None:
             row = UserAPICredential(user_id=user_id, service=service)
@@ -223,5 +226,9 @@ async def change_key(session: AsyncSession, *, user_id: UUID, session_token: str
         row.encrypted_key = _encrypt(key, user_id, service, endpoint)
         row.endpoint = endpoint
         row.validated_at = utc_now()
+        event = "credential.saved"
     await session.commit()
+    # Logged once the change is durable, and before anything else can fail.
+    if event is not None:
+        security_event(event, user_id=user_id, service=service)
     return await credential_status(session, user_id)

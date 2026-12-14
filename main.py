@@ -38,6 +38,9 @@ def main():
         port=global_config.SERVER_PORT,
         reload=reload,
         log_level="info",
+        # Write through the root handler juena.server.service installs, with
+        # its redaction and request context, rather than uvicorn's own.
+        log_config=None,
         # On SIGTERM uvicorn waits for in-flight requests before the shutdown
         # work (research cancellation, Langfuse flush). Without a cap, one slow
         # request could use up Docker's grace period and the container would be

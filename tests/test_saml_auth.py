@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest_asyncio
 from fastapi import HTTPException
 
 from juena.server.auth import endpoints as auth_endpoints
+from juena_core.log import SECURITY_LOGGER, get_logger
 from juena.server.auth.saml import (
     PERSISTENT_NAME_ID_FORMAT,
     SamlAuthenticationError,
@@ -19,6 +21,8 @@ from juena_core.server.database.connection import get_db_session
 
 
 ROOT = Path(__file__).resolve().parents[1]
+#: A browser request as the gateway reports it, for calling ``/auth/acs`` directly.
+_REQUEST = SimpleNamespace(client=SimpleNamespace(host="203.0.113.5"))
 
 
 class _Response:
@@ -137,7 +141,7 @@ class _Session:
 
 @pytest.mark.asyncio
 async def test_acs_consumes_request_once_and_sets_hardened_cookie(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, log_output,
 ) -> None:
     record = SimpleNamespace(
         request_id="request-1",
@@ -154,17 +158,19 @@ async def test_acs_consumes_request_once_and_sets_hardened_cookie(
     service = SimpleNamespace(parse_response=lambda *args, **kwargs: identity)
 
     async def fake_upsert(*args, **kwargs):  # noqa: ANN002, ANN003
-        return SimpleNamespace(id="user-1")
+        return SimpleNamespace(id="user-1", email=None), False
 
     async def fake_session(*args, **kwargs):  # noqa: ANN002, ANN003
         return "opaque-token"
 
     monkeypatch.setattr(auth_endpoints, "get_saml_service", lambda: service)
-    monkeypatch.setattr(auth_endpoints, "upsert_saml_user", fake_upsert)
+    monkeypatch.setattr(auth_endpoints, "upsert_saml_user_with_creation", fake_upsert)
     monkeypatch.setattr(auth_endpoints, "create_auth_session", fake_session)
     monkeypatch.setattr(auth_endpoints.global_config, "SESSION_COOKIE_SECURE", True)
+    security_log = log_output(get_logger(SECURITY_LOGGER))
 
     response = await auth_endpoints.assertion_consumer_service(
+        request=_REQUEST,
         saml_response="signed-response",
         relay_state="http://localhost:9501/",
         login_cookie="request-1",
@@ -181,12 +187,17 @@ async def test_acs_consumes_request_once_and_sets_hardened_cookie(
 
     with pytest.raises(HTTPException) as replay:
         await auth_endpoints.assertion_consumer_service(
+            request=_REQUEST,
             saml_response="signed-response",
             relay_state="http://localhost:9501/",
             login_cookie="request-1",
             session=session,  # type: ignore[arg-type]
         )
     assert replay.value.status_code == 401
+    success, refusal = security_log.getvalue().splitlines()
+    assert "INFO - login.success user_id=user-1 ip=203.0.113.5" in success
+    assert "user.created" not in security_log.getvalue()
+    assert "WARNING - login.failed reason=unknown_or_replayed ip=203.0.113.5" in refusal
 
 
 # ---------------------------------------------------------------------------
@@ -226,15 +237,16 @@ async def sign_in(monkeypatch):
         prepare_login=lambda relay_state: (next(request_ids), "https://idp.example/sso?SAMLRequest=signed"),
         parse_response=answer_for,
     )
+    first_sign_in = {"created": False}
 
     async def fake_upsert(*args, **kwargs):  # noqa: ANN002, ANN003
-        return SimpleNamespace(id="user-1")
+        return SimpleNamespace(id="user-1", email="ada@example.org"), first_sign_in["created"]
 
     async def fake_session(*args, **kwargs):  # noqa: ANN002, ANN003
         return "opaque-token"
 
     monkeypatch.setattr(auth_endpoints, "get_saml_service", lambda: service)
-    monkeypatch.setattr(auth_endpoints, "upsert_saml_user", fake_upsert)
+    monkeypatch.setattr(auth_endpoints, "upsert_saml_user_with_creation", fake_upsert)
     monkeypatch.setattr(auth_endpoints, "create_auth_session", fake_session)
     monkeypatch.setattr(auth_endpoints.global_config, "AUTH_DEV_BYPASS", False)
     monkeypatch.setitem(app.dependency_overrides, get_db_session, lambda: session)
@@ -251,7 +263,10 @@ async def sign_in(monkeypatch):
         },
         "headers": {"Origin": "https://ifflogin.fz-juelich.de"},
     }
-    yield SimpleNamespace(browser=browser, answer=answer, answered=answered, records=session.records)
+    yield SimpleNamespace(
+        browser=browser, answer=answer, answered=answered, records=session.records,
+        service=service, session=session, first_sign_in=first_sign_in,
+    )
 
 
 @pytest.mark.asyncio
@@ -312,6 +327,113 @@ async def test_a_browser_mid_sign_in_cannot_be_handed_another_answer(sign_in) ->
     assert response.status_code == 401
     assert "juena_session" not in response.headers.get("set-cookie", "")
     assert all(record.consumed_at is None for record in sign_in.records)
+
+
+# ---------------------------------------------------------------------------
+# What a sign-in leaves in the security log
+#
+# Administrators find sign-ins, first sign-ins and refusals here. A refusal is
+# named by a fixed reason, never by the library's text, which can quote the
+# assertion; a sign-in is logged only once it has been saved.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_first_sign_in_names_the_new_user_and_its_request(sign_in, log_output) -> None:
+    sign_in.first_sign_in["created"] = True
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    async with sign_in.browser() as browser:
+        await browser.get("/auth/login")
+        response = await browser.post("/auth/acs", **sign_in.answer)
+
+    created, success = security_log.getvalue().splitlines()
+    assert "INFO - user.created user_id=user-1 email=ada@example.org" in created
+    assert "INFO - login.success user_id=user-1 ip=127.0.0.1" in success
+    assert success.endswith(f"[req={response.headers['x-request-id']} user=user-1]")
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_from_another_browser_is_logged_as_refused(sign_in, log_output) -> None:
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    async with sign_in.browser() as attacker, sign_in.browser() as victim:
+        await attacker.get("/auth/login")
+        await victim.post("/auth/acs", **sign_in.answer)
+
+    lines = security_log.getvalue().splitlines()
+    assert len(lines) == 1
+    assert "WARNING - login.failed reason=wrong_browser ip=127.0.0.1" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_response_is_logged_by_reason_not_by_its_contents(
+    sign_in, log_output
+) -> None:
+    def refuse(*args, **kwargs):
+        try:
+            raise ValueError("<saml:Assertion><saml:NameID>SENTINEL-NAMEID</saml:NameID> Ada Lovelace")
+        except ValueError as exc:
+            raise SamlAuthenticationError("SAML response validation failed") from exc
+
+    sign_in.service.parse_response = refuse
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+    everything_else = log_output(logging.getLogger(), auth_endpoints.logger)
+
+    async with sign_in.browser() as browser:
+        await browser.get("/auth/login")
+        response = await browser.post("/auth/acs", **sign_in.answer)
+
+    assert response.status_code == 401
+    lines = security_log.getvalue().splitlines()
+    assert len(lines) == 1
+    assert "WARNING - login.failed reason=invalid_response ip=127.0.0.1" in lines[0]
+    for text in (security_log.getvalue(), everything_else.getvalue()):
+        assert "SENTINEL-NAMEID" not in text
+        assert "Ada Lovelace" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_fails_to_save_is_not_logged_as_one(sign_in, log_output) -> None:
+    async def lost_connection() -> None:
+        raise RuntimeError("the database went away")
+
+    sign_in.first_sign_in["created"] = True
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    async with sign_in.browser() as browser:
+        await browser.get("/auth/login")
+        sign_in.session.commit = lost_connection
+        response = await browser.post("/auth/acs", **sign_in.answer)
+
+    assert response.status_code == 500
+    assert security_log.getvalue() == ""
+
+
+@pytest.mark.asyncio
+async def test_a_logout_the_idp_starts_logs_how_many_sessions_ended(
+    monkeypatch, log_output
+) -> None:
+    class _Session:
+        async def commit(self) -> None:
+            return None
+
+    async def fake_revoke(session, subject: str) -> int:
+        return 2
+
+    service = SimpleNamespace(parse_logout_request=lambda *args, **kwargs: ("subject-1", None))
+    monkeypatch.setattr(auth_endpoints.global_config, "AUTH_DEV_BYPASS", False)
+    monkeypatch.setattr(auth_endpoints, "get_saml_service", lambda: service)
+    monkeypatch.setattr(auth_endpoints, "revoke_sessions_for_subject", fake_revoke)
+    security_log = log_output(get_logger(SECURITY_LOGGER))
+
+    await auth_endpoints.single_logout_service(
+        request=SimpleNamespace(method="GET", query_params={"SAMLRequest": "signed"}),
+        session=_Session(),
+    )
+
+    assert "INFO - logout.idp revoked=2" in security_log.getvalue()
+    assert "subject-1" not in security_log.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -395,7 +517,7 @@ async def test_saml_login_is_unavailable_while_bypass_is_active(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_dev_login_issues_a_real_session_cookie(monkeypatch) -> None:
+async def test_dev_login_issues_a_real_session_cookie(monkeypatch, log_output) -> None:
     """The bypass exercises the production session path, only skipping the IdP."""
 
     captured: dict = {}
@@ -406,15 +528,16 @@ async def test_dev_login_issues_a_real_session_cookie(monkeypatch) -> None:
 
     async def fake_upsert(session, identity):  # noqa: ANN001
         captured["identity"] = identity
-        return SimpleNamespace(id="user-uuid")
+        return SimpleNamespace(id="user-uuid", email="dev@localhost"), False
 
     async def fake_create_session(session, user):  # noqa: ANN001
         captured["user"] = user
         return "opaque-dev-token"
 
     monkeypatch.setattr(auth_endpoints.global_config, "AUTH_DEV_BYPASS", True)
-    monkeypatch.setattr(auth_endpoints, "upsert_saml_user", fake_upsert)
+    monkeypatch.setattr(auth_endpoints, "upsert_saml_user_with_creation", fake_upsert)
     monkeypatch.setattr(auth_endpoints, "create_auth_session", fake_create_session)
+    security_log = log_output(get_logger(SECURITY_LOGGER))
 
     response = await auth_endpoints.dev_login(return_to=None, session=_Session())
 
@@ -428,10 +551,12 @@ async def test_dev_login_issues_a_real_session_cookie(monkeypatch) -> None:
     cookie = response.headers["set-cookie"]
     assert "juena_session=opaque-dev-token" in cookie
     assert "HttpOnly" in cookie
+    # Visible in production logs at any level: it must never appear there.
+    assert "WARNING - login.dev_bypass user_id=user-uuid" in security_log.getvalue()
 
 
 @pytest.mark.asyncio
-async def test_logout_without_idp_redirect_returns_browser_to_ui(monkeypatch) -> None:
+async def test_logout_without_idp_redirect_returns_browser_to_ui(monkeypatch, log_output) -> None:
     captured: dict = {}
 
     class _Session:
@@ -456,9 +581,10 @@ async def test_logout_without_idp_redirect_returns_browser_to_ui(monkeypatch) ->
         "http://localhost:9501",
     )
 
+    security_log = log_output(get_logger(SECURITY_LOGGER))
     response = await auth_endpoints.logout(
         request=SimpleNamespace(cookies={"juena_session": "opaque-token"}),
-        user=SimpleNamespace(subject="subject-1"),
+        user=SimpleNamespace(subject="subject-1", id="user-1"),
         session=session,
     )
 
@@ -473,6 +599,7 @@ async def test_logout_without_idp_redirect_returns_browser_to_ui(monkeypatch) ->
     cookie = response.headers["set-cookie"]
     assert "juena_session=" in cookie
     assert "Max-Age=0" in cookie
+    assert "INFO - logout.local user_id=user-1" in security_log.getvalue()
 
 
 @pytest.mark.asyncio
@@ -503,3 +630,36 @@ async def test_single_logout_is_unavailable_while_bypass_is_active(monkeypatch) 
         await auth_endpoints.single_logout_service(request=request, session=object())
 
     assert exc.value.status_code == 503
+
+
+def test_the_app_starts_with_pysaml2_silenced_on_all_of_stderr() -> None:
+    """The real startup in a fresh process, read on everything it writes.
+
+    PySAML2 logs the NameID at INFO and the assertion when verification
+    fails; prose like that can name a person even after redaction.
+    """
+
+    import os
+    import subprocess
+    import sys
+
+    script = """
+import logging, sys
+import juena.server.service
+print("started", file=sys.stderr, flush=True)
+for name in ("saml2", "saml2.response", "saml2.client_base", "saml2.sigver"):
+    for level in (logging.INFO, logging.WARNING, logging.ERROR):
+        logging.getLogger(name).log(level, "<saml:NameID>SENTINEL-NAMEID</saml:NameID> for Ada Lovelace")
+logging.getLogger("somelibrary").warning("visible library warning")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script], cwd=ROOT, env=os.environ.copy(),
+        capture_output=True, text=True, timeout=300, check=False,
+    )
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "SENTINEL-NAMEID" not in result.stderr
+    assert "Ada Lovelace" not in result.stderr
+    after_startup = result.stderr.split("started\n", 1)[1].splitlines()
+    assert len(after_startup) == 1, after_startup
+    assert "somelibrary - WARNING - visible library warning [req=- user=-]" in after_startup[0]

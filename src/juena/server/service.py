@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from langchain_core._api import LangChainBetaWarning
 
 from juena_core.filesystem import get_filesystem
-from juena_core.log import get_logger
+from juena_core.log import configure_logging, get_logger, silence
 from juena_core.pdf import DoclingPdfConverter, PdfSettings
 from juena_core.sandbox.approvals import SandboxResumeInput, register_sandbox_interrupt
 from juena_core.sandbox.runtime import sandbox_lifespan
@@ -22,6 +22,7 @@ from juena_core.server.chat.pdf_conversion import PdfConversion
 from juena_core.server.service import StreamPolicy, ThreadWorkspace, create_app
 
 from juena.core.config import global_config
+from juena.core.log_filters import drop_query_strings
 from juena.core.personal_models import credential_error_message
 from juena.research import runner as research_runner
 from juena.server.auth.endpoints import router as auth_router
@@ -42,6 +43,19 @@ import juena.agents.juena_agent  # noqa: F401  register the JüNA supervisor
 # Also for its side effect: a model class nobody imports is never created by
 # `create_all`, and that fails at the first write rather than at startup.
 import juena.server.database.models  # noqa: F401  add this app's tables
+
+# After every import above, so each module's logger, PySAML2's included,
+# already exists and comes under the shared redacting format and levels.
+# Production writes exception classes and frames, never their messages.
+configure_logging(
+    global_config.LOG_LEVEL,
+    exception_messages=global_config.ENVIRONMENT != "production",
+)
+# PySAML2 logs the NameID at INFO and whole assertions when verification
+# fails. The auth endpoints log fixed reason codes instead.
+silence("saml2")
+# File names and SAML messages travel in query strings.
+drop_query_strings()
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
 logger = get_logger(__name__)

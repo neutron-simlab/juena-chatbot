@@ -13,6 +13,7 @@ from juena.server.auth.principal import (
     revoke_sessions_for_subject,
     session_principal,
     upsert_saml_user,
+    upsert_saml_user_with_creation,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "revoke_sessions_for_subject",
     "session_principal",
     "upsert_saml_user",
+    "upsert_saml_user_with_creation",
 ]

@@ -865,6 +865,35 @@ async def test_a_finished_checkpoint_is_delivered_even_after_the_deadline():
 
 
 @pytest.mark.asyncio
+async def test_a_provider_failure_is_logged_with_the_job_and_owner_but_not_its_text(
+    monkeypatch, log_output
+):
+    import httpx
+    import openai
+
+    job = _job()
+    outcomes = _runner_harness(monkeypatch, {}, job=job)
+    upstream = httpx.Response(429, request=httpx.Request("POST", "https://blablador.example/v1/chat"))
+
+    async def rate_limited(runnable, claimed):
+        raise openai.RateLimitError(
+            "Rate limit for Ada Lovelace; prompt 'unpublished beamtime plan'", response=upstream, body=None
+        )
+
+    monkeypatch.setattr(runner, "_invoke", rate_limited)
+    output = log_output(runner.logger)
+
+    await runner._run(job.id)
+
+    lines = output.getvalue().splitlines()
+    assert len(lines) == 1
+    assert "WARNING - model.call_failed operation=research error_class=RateLimitError status=429" in lines[0]
+    assert lines[0].endswith(f"[req=research:{job.id} user={job.user_id}]")
+    assert "Ada Lovelace" not in output.getvalue()
+    assert outcomes[0]["error"] == "Blablador is rate limiting your requests. Try again shortly."
+
+
+@pytest.mark.asyncio
 async def test_a_job_owned_elsewhere_is_not_executed(monkeypatch):
     @asynccontextmanager
     async def claim(_job_id):

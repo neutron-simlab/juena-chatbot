@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from urllib.parse import urlparse
 
@@ -12,7 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from juena.core.config import global_config
-from juena_core.log import get_logger
+from juena_core.log import get_logger, security_event, set_log_user
 from juena.server.auth import (
     SESSION_COOKIE_NAME,
     Principal,
@@ -20,7 +21,7 @@ from juena.server.auth import (
     session_principal,
     revoke_auth_session,
     revoke_sessions_for_subject,
-    upsert_saml_user,
+    upsert_saml_user_with_creation,
 )
 from juena_core.server.database.connection import get_db_session
 from juena_core.server.database.models import utc_now
@@ -46,6 +47,27 @@ def _safe_return_url(candidate: str | None) -> str:
     if parsed.scheme != expected.scheme or parsed.netloc != expected.netloc:
         raise HTTPException(status_code=400, detail="Unsafe authentication return URL")
     return candidate
+
+
+def _client_ip(request: Request) -> str:
+    """The caller's address, as the trusted gateway reported it."""
+
+    return request.client.host if request.client else "-"
+
+
+def _record_sign_in(
+    user: Principal, created: bool, event: str, *, level: int = logging.INFO, **fields: object
+) -> None:
+    """Name the caller for the rest of the request and log the sign-in.
+
+    Called only after the commit, so a sign-in that failed to save is never
+    reported as one. A first sign-in is also logged as ``user.created``.
+    """
+
+    set_log_user(user.id)
+    if created:
+        security_event("user.created", user_id=user.id, email=user.email or "-")
+    security_event(event, level=level, user_id=user.id, **fields)
 
 
 DEV_BYPASS_IDP_ENTITY_ID = "urn:juena:dev-bypass"
@@ -163,8 +185,7 @@ async def dev_login(
     if not global_config.AUTH_DEV_BYPASS:
         raise HTTPException(status_code=404, detail="Not found")
 
-    logger.warning("Issuing a development session without identity verification")
-    user = await upsert_saml_user(
+    user, created = await upsert_saml_user_with_creation(
         session,
         SamlIdentity(
             subject=DEV_BYPASS_SUBJECT,
@@ -177,6 +198,7 @@ async def dev_login(
     )
     token = await create_auth_session(session, user)
     await session.commit()
+    _record_sign_in(user, created, "login.dev_bypass", level=logging.WARNING)
 
     response = RedirectResponse(
         _safe_return_url(return_to),
@@ -188,6 +210,7 @@ async def dev_login(
 
 @router.post("/acs")
 async def assertion_consumer_service(
+    request: Request,
     saml_response: str = Form(alias="SAMLResponse"),
     relay_state: str = Form(alias="RelayState"),
     login_cookie: str | None = Cookie(default=None, alias=LOGIN_COOKIE_NAME),
@@ -199,7 +222,11 @@ async def assertion_consumer_service(
     The SAMLResponse proves who the user is; RelayState is the original UI URL
     we saved during /auth/login, so we know where to send the browser next.
 
+    Each refusal is logged as ``login.failed`` with a fixed reason, never the
+    library's text; a sign-in is logged once its commit succeeds.
+
     Args:
+        request: The browser request, for the caller's address.
         saml_response: The signed sign-in response.
         relay_state: The UI address saved when the sign-in started.
         login_cookie: The login cookie set by ``/auth/login``.
@@ -220,18 +247,21 @@ async def assertion_consumer_service(
         )
     )
     requests = {record.request_id: record for record in result.scalars()}
+    ip = _client_ip(request)
     try:
         identity = get_saml_service().parse_response(
             saml_response,
             {request_id: record.relay_state for request_id, record in requests.items()},
         )
     except SamlAuthenticationError as exc:
+        security_event("login.failed", level=logging.WARNING, reason="invalid_response", ip=ip)
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
     # The answer is valid, but it travels through the browser, so the person
     # who signed in could have copied it and made someone else's browser
     # deliver it. Only the browser that started this sign-in holds its cookie.
     if login_cookie != identity.in_response_to:
+        security_event("login.failed", level=logging.WARNING, reason="wrong_browser", ip=ip)
         raise HTTPException(
             status_code=401,
             detail="This sign-in was not started in this browser. Open JüNA and sign in again.",
@@ -250,6 +280,7 @@ async def assertion_consumer_service(
     )
     login_request = locked_result.scalar_one_or_none()
     if login_request is None or login_request.relay_state != relay_state:
+        security_event("login.failed", level=logging.WARNING, reason="unknown_or_replayed", ip=ip)
         raise HTTPException(status_code=401, detail="Unknown, expired, or replayed SAML request")
 
     # This is the "back to the app" location after SAML has succeeded. It is
@@ -258,9 +289,10 @@ async def assertion_consumer_service(
     return_url = _safe_return_url(relay_state)
     login_request.consumed_at = utc_now()
 
-    user = await upsert_saml_user(session, identity)
+    user, created = await upsert_saml_user_with_creation(session, identity)
     token = await create_auth_session(session, user)
     await session.commit()
+    _record_sign_in(user, created, "login.success", ip=ip)
 
     response = RedirectResponse(return_url, status_code=status.HTTP_303_SEE_OTHER)
     _set_session_cookie(response, token)
@@ -318,6 +350,7 @@ async def logout(
     if token:
         await revoke_auth_session(session, token)
         await session.commit()
+        security_event("logout.local", user_id=user.id)
     message: SamlLogoutMessage | None = None
     try:
         message = get_saml_service().prepare_logout(user.subject)
@@ -404,8 +437,9 @@ async def single_logout_service(
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
     if subject:
-        await revoke_sessions_for_subject(session, subject)
+        revoked = await revoke_sessions_for_subject(session, subject)
         await session.commit()
+        security_event("logout.idp", revoked=revoked)
 
     response: Response = (
         _logout_message_response(message)

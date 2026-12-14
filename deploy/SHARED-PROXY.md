@@ -139,6 +139,14 @@ them into the installed `/etc/juena-edge/nginx.with-juena.conf` by hand, and
 keep `location` blocks free of their own `add_header`, which would drop them. Do not run competing lifecycle commands from multiple
 checkouts against the same Compose project.
 
+The same applies to logging. Copy the `log_format juena_access` line and the
+JueNA server block's `access_log` and `error_log` lines into the installed
+`nginx.with-juena.conf` and `nginx.metadata.conf`, and the `logging:` block
+(journald, tag `juena-edge`) into the installed `compose.yml`. The edge then
+writes to the host journal, eLabFTW's lines included: agree this with
+eLabFTW's owner, and read [SERVER.md](SERVER.md#logs-and-access) first. The
+logging change takes effect when the edge container is recreated.
+
 ## Proxy selection
 
 `PROD_PROXY_MODE=auto` selects shared mode when `/etc/juena-edge` exists and

@@ -21,7 +21,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from juena_core.agents.findings import FindingsMap, findings_delta, fingerprint
 from juena_core.agents.specialist_outcome import outcome_verified
-from juena_core.log import get_logger
+from juena_core.log import bind_log_context, get_logger, log_model_failure, set_log_user
 from juena_core.filesystem import get_filesystem
 
 from juena.core.personal_models import credential_error_message
@@ -101,11 +101,18 @@ async def _invoke(runnable: Any, job: ResearchJob) -> dict[str, Any]:
 
 
 async def _run(job_id: UUID) -> None:
+    # Every line the job writes names it and, once claimed, its owner.
+    with bind_log_context(request_id=f"research:{job_id}"):
+        await _run_job(job_id)
+
+
+async def _run_job(job_id: UUID) -> None:
     try:
         async with jobs.claim(job_id) as claimed:
             if claimed is None:
                 return
             job, connection = claimed
+            set_log_user(job.user_id)
             try:
                 from juena_core.server.agent.registry import get_agent, get_agent_resources
 
@@ -135,6 +142,8 @@ async def _run(job_id: UUID) -> None:
                 safe_message = credential_error_message(error)
                 if safe_message is None:
                     logger.exception("Research job %s failed", job_id)
+                else:
+                    log_model_failure(logger, "research", error)
                 await jobs.finish(connection, job_id, status="failed", error=safe_message or str(error))
     except Exception:
         # If the database connection was lost, neither checkpoints nor finish

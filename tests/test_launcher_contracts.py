@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
@@ -140,7 +141,8 @@ def test_shared_up_waits_for_app_before_activating_gateway(tmp_path: Path) -> No
     gateway = next(i for i, line in enumerate(commands) if "up -d --no-deps" in line)
     assert app < check < gateway
     assert commands[app].endswith("--wait-timeout 900 juena-chatbot")
-    assert "-p juena-chatbot -f docker-compose.yml -f docker-compose.shared.yml" in commands[app]
+    assert ("-p juena-chatbot -f docker-compose.yml -f deploy/logging/compose.yml"
+            " -f docker-compose.shared.yml") in commands[app]
     assert all("--profile server" not in line for line in commands)
     assert f"Deploying from {tmp_path}" in result.stdout
     assert any("https://juena.example/_stcore/health" in line for line in commands)
@@ -503,3 +505,156 @@ def test_down_leaves_independent_provider_running(tmp_path: Path, shared: bool):
     assert result.returncode == 0, result.stderr
     assert "provider-smoke" not in commands
     assert commands[-1].endswith(" down")
+
+
+# ---------------------------------------------------------------------------
+# Reading the production journal
+# ---------------------------------------------------------------------------
+
+
+def _journal_launcher(tmp_path: Path, *, root: bool = True) -> dict:
+    """The launcher with stand-ins for ``journalctl`` and ``id``.
+
+    No server environment exists: journal commands must not need one.
+    """
+
+    env = _launcher(tmp_path)
+    env["PROD_ENV_FILE"] = str(tmp_path / "missing.env")
+    fakes = {
+        # One bracketed field per argument, so grouping is visible.
+        "journalctl": """printf 'journalctl'; printf ' [%s]' "$@"; printf '\\n'""",
+        "id": f"echo {0 if root else 1000}",
+    }
+    for name, body in fakes.items():
+        executable = tmp_path / "bin" / name
+        executable.write_text(f'#!/bin/sh\n{{ {body}; }} >> "$COMMAND_LOG"\n'
+                              if name == "journalctl" else f"#!/bin/sh\n{body}\n")
+        executable.chmod(0o755)
+    return env
+
+
+def _journal_run(tmp_path: Path, env: dict, *args: str):
+    result = subprocess.run([str(tmp_path / "juena"), "prod", *args], cwd="/",
+                            env=env, capture_output=True, text=True, check=False)
+    log = tmp_path / "commands"
+    return result, (log.read_text() if log.exists() else "")
+
+
+def _overlay_tags() -> dict[str, str]:
+    import yaml
+
+    tags = {}
+    for path in ("deploy/logging/compose.yml", "deploy/shared-proxy/compose.yml"):
+        for service, settings in yaml.safe_load((ROOT / path).read_text())["services"].items():
+            assert settings["logging"]["driver"] == "journald", service
+            tags[service] = settings["logging"]["options"]["tag"]
+    return tags
+
+
+@pytest.mark.parametrize("command", ["journal", "errors", "security", "users"])
+def test_log_and_account_commands_are_for_root_only(tmp_path: Path, command: str) -> None:
+    env = _journal_launcher(tmp_path, root=False)
+    result, commands = _journal_run(tmp_path, env, command)
+
+    assert result.returncode != 0
+    assert f"sudo ./juena prod {command}" in result.stderr
+    assert not commands, "nothing may run before the check: no journalctl, no docker"
+
+
+def test_each_service_is_read_by_the_tag_its_overlay_sets(tmp_path: Path) -> None:
+    """One mapping: a service read by another tag would always look silent."""
+
+    env = _journal_launcher(tmp_path)
+    tags = _overlay_tags()
+    assert len(set(tags.values())) == len(tags), "two services share a tag"
+
+    for service in tags:
+        result, _ = _journal_run(tmp_path, env, "journal", service)
+        assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "commands").read_text().splitlines()
+    assert lines == [
+        f"journalctl [--no-pager] [--output] [short-iso] [--since] [-24h] [-t] [{tag}]"
+        for tag in tags.values()
+    ]
+
+    unknown, _ = _journal_run(tmp_path, env, "journal", "nosuch")
+    assert unknown.returncode != 0
+    listed = unknown.stderr.rsplit("choose one of: ", 1)[1].split()
+    assert sorted(listed) == sorted([*tags, "opensandbox"])
+
+
+def test_errors_cover_every_service_and_the_sandbox_without_compose(tmp_path: Path) -> None:
+    env = _journal_launcher(tmp_path)
+    result, commands = _journal_run(tmp_path, env, "errors")
+
+    assert result.returncode == 0, result.stderr
+    assert "compose" not in commands, "must work when the app or its configuration is broken"
+    assert "[--since] [-24h] [SYSLOG_IDENTIFIER=" in commands
+    assert "] [+] [_SYSTEMD_UNIT=juena-opensandbox.service] [--grep]" in commands
+    identifiers = re.findall(r"\[SYSLOG_IDENTIFIER=([^\]]+)\]", commands)
+    assert sorted(identifiers) == sorted(_overlay_tags().values())
+    pattern = commands.rstrip("\n").rsplit("[--grep] [", 1)[1][:-1]
+    for line in (
+        "2026-12-14 - juena_core.server.api.endpoints - WARNING - model.call_failed operation=stream",
+        "2026-12-14 - juena_core.server.service - ERROR - request.failed method=GET",
+        "Traceback (most recent call last):",
+        "2026/12/14 [crit] 21#21: SSL_do_handshake() failed",
+        "ERROR:  relation \"users\" does not exist",
+        # Gateway access lines when the app is down or too slow.
+        "172.17.0.1 GET /auth/sls 502 30.003 -",
+        "10.0.0.7 POST /blablador/stream 504 60.001 60.001",
+    ):
+        assert re.search(pattern, line), line
+    for line in (
+        "INFO - login.success user_id=u ip=1.2.3.4",
+        "172.17.0.1 GET /auth/sls 200 0.012 0.012",
+        "172.17.0.1 GET /threads/500/files 404 0.004 0.004",
+    ):
+        assert not re.search(pattern, line), line
+
+
+def test_a_chosen_start_replaces_the_default_window(tmp_path: Path) -> None:
+    env = _journal_launcher(tmp_path)
+    result, commands = _journal_run(tmp_path, env, "security", "--since", "2026-12-01")
+
+    assert result.returncode == 0, result.stderr
+    assert commands.count("[--since]") == 1
+    assert ("[-t] [juena-chatbot] [--grep] [ - juena\\.security - ] [--since] [2026-12-01]") in commands
+
+
+def _users_launcher(tmp_path: Path) -> dict:
+    env = _production_launcher(tmp_path)
+    (tmp_path / "bin/id").write_text("#!/bin/sh\necho 0\n")
+    (tmp_path / "bin/id").chmod(0o755)
+    return env
+
+
+def test_users_lists_the_newest_accounts_from_the_bundled_database(tmp_path: Path) -> None:
+    env = _users_launcher(tmp_path)
+    result = subprocess.run([str(tmp_path / "juena"), "prod", "users", "5"], cwd="/",
+                            env=env, capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0, result.stderr
+    commands = (tmp_path / "commands").read_text()
+    assert "exec -T postgres psql -U juena -d juena -v ON_ERROR_STOP=1 -c SELECT id, email" in commands
+    assert "ORDER BY created_at DESC LIMIT 5" in commands
+
+
+@pytest.mark.parametrize("limit", ["0", "ten", "5;DROP"])
+def test_users_refuses_anything_but_a_count(tmp_path: Path, limit: str) -> None:
+    env = _users_launcher(tmp_path)
+    result = subprocess.run([str(tmp_path / "juena"), "prod", "users", limit], cwd="/",
+                            env=env, capture_output=True, text=True, check=False)
+
+    assert result.returncode != 0
+    assert not (tmp_path / "commands").exists()
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
+def test_production_compose_includes_the_journal_overlay(tmp_path: Path, shared: bool) -> None:
+    env = _production_launcher(tmp_path, shared=shared)
+    result, commands = _production_run(tmp_path, env, "prod", "config", "--quiet")
+
+    assert result.returncode == 0, result.stderr
+    assert all("-f docker-compose.yml -f deploy/logging/compose.yml" in line
+               for line in commands if " compose -p juena-chatbot " in line)
