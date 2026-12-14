@@ -24,6 +24,11 @@ from app.client_setup import initialize_client
 from app.ui_components import FILES_PANEL_KEY, render_files_panel_styles
 from juena_core.ui.chat_storage import get_chat_storage
 from juena_core.ui.filesystem import render_filesystem
+from app.console_logging import configure_console_logging
+
+# Before anything can fail: this page handles personal keys and the session
+# cookie, and Streamlit would otherwise print an exception's message as is.
+configure_console_logging()
 
 _assets_dir = Path(__file__).parent / "assets"
 _logo_path = _assets_dir / "logo.png" if (_assets_dir.exists() and (_assets_dir / "logo.png").exists()) else None

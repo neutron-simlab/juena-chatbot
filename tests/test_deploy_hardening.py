@@ -131,12 +131,12 @@ def test_the_access_line_names_no_query_referrer_or_agent(config: str) -> None:
 
 
 @pytest.mark.parametrize("config", JUENA_GATEWAYS)
-def test_juena_is_logged_in_that_format_with_only_critical_errors(config: str) -> None:
+def test_juena_is_logged_in_that_format_without_request_errors(config: str) -> None:
     block = _juena_vhost(ROOT / config)
 
     assert re.search(r"(?m)^\s*access_log\s+\S+\s+juena_access;", block)
-    # nginx's error lines quote the request line and the referrer.
-    assert re.search(r"(?m)^\s*error_log\s+\S+\s+crit;", block)
+    # nginx quotes the request line and referrer in error lines of every severity.
+    assert re.search(r"(?m)^\s*error_log\s+/dev/null;", block)
     for location in re.findall(r"(?m)^\s*location[^{\n]*\{[^}]*\}", block):
         assert "access_log" not in location and "error_log" not in location, location
 

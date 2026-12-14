@@ -6,6 +6,7 @@ in what core cannot know: SAML, background research, the Podman sandbox, and
 the paragraph of prompt text that ends the list of staged input files.
 """
 
+import logging
 import warnings
 from urllib.parse import urlsplit
 from collections.abc import AsyncGenerator
@@ -53,6 +54,24 @@ configure_logging(
 # PySAML2 logs the NameID at INFO and whole assertions when verification
 # fails. The auth endpoints log fixed reason codes instead.
 silence("saml2")
+
+
+class _AccessPathOnly(logging.Filter):
+    """Cut the query string from uvicorn's access line.
+
+    Reading or downloading a file passes its name as ``?path=``, and a file
+    name can identify a person or an unpublished experiment. The gateway's
+    access line leaves out the query too.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5:
+            record.args = (*args[:2], str(args[2]).partition("?")[0], *args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_AccessPathOnly())
 
 warnings.filterwarnings("ignore", category=LangChainBetaWarning)
 logger = get_logger(__name__)
