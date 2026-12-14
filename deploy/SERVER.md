@@ -314,11 +314,19 @@ connecting peer: both gateways replace `X-Forwarded-For`, which the app trusts
 
 | To investigate | Run |
 | --- | --- |
-| Repeated sign-in refusals | `sudo ./juena prod security --grep login.failed` |
+| Repeated sign-in refusals | `sudo ./juena prod security --grep ' - juena\.security - .*login\.failed\b'` |
 | Repeated provider failures for one account | `sudo ./juena prod errors --grep 'model.call_failed.*user=<id>'` |
 | Who a new account is | `user.created` in `prod security`, then `prod users` |
-| Key changes | `sudo ./juena prod security --grep credential` |
+| Key changes | the command below |
 | One failed request | `sudo ./juena prod journal --grep <X-Request-ID>` |
+
+A `--grep` of your own replaces the security-event filter, so keep the
+`' - juena\.security - '` part: without it, the access lines of refused requests
+to `/auth/me/credentials/…` match too. Only saved and deleted keys:
+
+```bash
+sudo ./juena prod security --grep ' - juena\.security - .*credential\.(saved|deleted)\b'
+```
 
 **Who can read logs.** Only administrators, through sudo: the journal commands
 refuse other users, and each read is recorded (`journalctl _COMM=sudo`). Members of
@@ -353,29 +361,45 @@ Backups that include the journal keep it for their own retention period.
 **First deployment with the journal.** Containers recreated by `prod up`
 lose their earlier json-file logs. Save them first if you may need them. The
 whole copy runs in one root shell, because a redirect outside it would be
-opened by your own account, which cannot write to `/root`. It stops at the
-first failure:
+opened by your own account, which cannot write to `/root`. The copies may
+hold unredacted lines from before this logging, so the same shell installs a
+timer that deletes them after 30 days, when the journal holds 30 days of its
+own; the timer survives reboots. The shell stops at the first failure,
+including a failed Docker lookup:
 
 ```bash
 sudo sh -euc '
 umask 077
 dir=/root/pre-journald
+all=$(docker ps -a --format "{{.Names}}")
+names=$(printf "%s\n" "$all" | grep "^juena-" || true)
+if [ -z "$names" ]; then
+    echo "No previous JüNA containers; safe to continue."
+    exit 0
+fi
 install -d -m 0700 "$dir"
-names=$(docker ps -a --format "{{.Names}}" | grep "^juena-")
 for name in $names; do
     docker logs --timestamps "$name" > "$dir/$name.log" 2>&1 \
         || { echo "could not save $name; see $dir/$name.log" >&2; exit 1; }
     echo "$name: $(wc -l < "$dir/$name.log") lines"
 done
+expires=$(date -d "+30 days" +%F)
+unit=/etc/systemd/system/juena-pre-journald-expiry
+umask 022
+printf "[Unit]\nDescription=Delete the pre-journald log copies\n\n[Service]\nType=oneshot\nExecStart=/bin/rm -rf %s\n" "$dir" > "$unit.service"
+printf "[Unit]\nDescription=Delete the pre-journald log copies on %s\n\n[Timer]\nOnCalendar=%s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n" "$expires" "$expires" > "$unit.timer"
+systemctl daemon-reload
+systemctl enable --now juena-pre-journald-expiry.timer
 ls -l "$dir"
-echo "All saved."
+echo "All saved; deleted on $expires."
 '
 ```
 
-Run `prod up` only after it ends with `All saved.`, having listed every
-`juena-` container with a `-rw-------` file. A container that never wrote
-anything has 0 lines; with no `juena-` container at all there is nothing to
-save, and the command stops without output.
+Run `prod up` only after it ends with `All saved; deleted on …`, having listed
+every `juena-` container with a `-rw-------` file, or with `No previous JüNA
+containers; safe to continue.` A container that never wrote anything has 0
+lines. `systemctl list-timers juena-pre-journald-expiry.timer` shows the
+deletion date.
 
 In shared mode, update the installed edge configuration as described in
 [SHARED-PROXY.md](SHARED-PROXY.md#source-and-installed-settings).
