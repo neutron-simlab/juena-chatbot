@@ -551,14 +551,14 @@ def _overlay_tags() -> dict[str, str]:
     return tags
 
 
-@pytest.mark.parametrize("command", ["journal", "errors", "security"])
-def test_journal_commands_are_for_root_only(tmp_path: Path, command: str) -> None:
+@pytest.mark.parametrize("command", ["journal", "errors", "security", "users"])
+def test_log_and_account_commands_are_for_root_only(tmp_path: Path, command: str) -> None:
     env = _journal_launcher(tmp_path, root=False)
     result, commands = _journal_run(tmp_path, env, command)
 
     assert result.returncode != 0
     assert f"sudo ./juena prod {command}" in result.stderr
-    assert "journalctl" not in commands
+    assert not commands, "nothing may run before the check: no journalctl, no docker"
 
 
 def test_each_service_is_read_by_the_tag_its_overlay_sets(tmp_path: Path) -> None:
@@ -600,9 +600,17 @@ def test_errors_cover_every_service_and_the_sandbox_without_compose(tmp_path: Pa
         "Traceback (most recent call last):",
         "2026/12/14 [crit] 21#21: SSL_do_handshake() failed",
         "ERROR:  relation \"users\" does not exist",
+        # Gateway access lines when the app is down or too slow.
+        "172.17.0.1 GET /auth/sls 502 30.003 -",
+        "10.0.0.7 POST /blablador/stream 504 60.001 60.001",
     ):
         assert re.search(pattern, line), line
-    assert not re.search(pattern, "INFO - login.success user_id=u ip=1.2.3.4")
+    for line in (
+        "INFO - login.success user_id=u ip=1.2.3.4",
+        "172.17.0.1 GET /auth/sls 200 0.012 0.012",
+        "172.17.0.1 GET /threads/500/files 404 0.004 0.004",
+    ):
+        assert not re.search(pattern, line), line
 
 
 def test_a_chosen_start_replaces_the_default_window(tmp_path: Path) -> None:
@@ -614,8 +622,15 @@ def test_a_chosen_start_replaces_the_default_window(tmp_path: Path) -> None:
     assert ("[-t] [juena-chatbot] [--grep] [ - juena\\.security - ] [--since] [2026-12-01]") in commands
 
 
-def test_users_lists_the_newest_accounts_from_the_bundled_database(tmp_path: Path) -> None:
+def _users_launcher(tmp_path: Path) -> dict:
     env = _production_launcher(tmp_path)
+    (tmp_path / "bin/id").write_text("#!/bin/sh\necho 0\n")
+    (tmp_path / "bin/id").chmod(0o755)
+    return env
+
+
+def test_users_lists_the_newest_accounts_from_the_bundled_database(tmp_path: Path) -> None:
+    env = _users_launcher(tmp_path)
     result = subprocess.run([str(tmp_path / "juena"), "prod", "users", "5"], cwd="/",
                             env=env, capture_output=True, text=True, check=False)
 
@@ -627,7 +642,7 @@ def test_users_lists_the_newest_accounts_from_the_bundled_database(tmp_path: Pat
 
 @pytest.mark.parametrize("limit", ["0", "ten", "5;DROP"])
 def test_users_refuses_anything_but_a_count(tmp_path: Path, limit: str) -> None:
-    env = _production_launcher(tmp_path)
+    env = _users_launcher(tmp_path)
     result = subprocess.run([str(tmp_path / "juena"), "prod", "users", limit], cwd="/",
                             env=env, capture_output=True, text=True, check=False)
 

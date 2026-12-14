@@ -877,13 +877,21 @@ journal_tag() {
 OPENSANDBOX_UNIT=juena-opensandbox.service
 
 # Python errors and tracebacks, model failures the app answered with a
-# message, Postgres errors and nginx's error lines. Not journal priorities:
-# Docker records everything a container writes to stderr as an error.
-JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|\[(error|crit|alert|emerg)\]'
+# message, Postgres errors, nginx's error lines, and gateway access lines with
+# a 5xx status: when the app is down, those may be the only trace. Not journal
+# priorities: Docker records everything a container writes to stderr as an
+# error.
+JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
+
+# Logs and accounts name users: only root reads them, so each read is a
+# recorded sudo event. Checked before any file or Docker access.
+require_root() {
+    [ "$(id -u)" -eq 0 ] \
+        || die "this is for administrators: run 'sudo ./juena prod $1'"
+}
 
 require_journal_access() {
-    [ "$(id -u)" -eq 0 ] \
-        || die "the server journal is for administrators: run 'sudo ./juena prod $1'"
+    require_root "$1"
     command -v journalctl >/dev/null || die "journalctl not found; run this on the server"
 }
 
@@ -910,7 +918,7 @@ cmd_prod_journal() { ## Read a service's history across redeploys (default juena
     read_journal -24h -t "$tag" "$@"
 }
 
-cmd_prod_errors() { ## Errors, tracebacks and model failures from every service (default last 24 h)
+cmd_prod_errors() { ## Errors, tracebacks, model failures and gateway 5xx from every service (default last 24 h)
     require_journal_access errors
     local service matches=()
     for service in "${JOURNAL_SERVICES[@]}"; do
@@ -928,6 +936,7 @@ cmd_prod_security() { ## Sign-ins, refusals, new users and key changes (default 
 
 cmd_prod_users() { ## List the newest accounts with their last sign-in (default 20)
     local limit="${1:-20}" database owner
+    require_root users
     case "$limit" in ''|*[!0-9]*|0*) die "usage: juena prod users [NUMBER]" ;; esac
     configure_production_compose
     [ "$(production_setting POSTGRES_HOST postgres)" = postgres ] \
