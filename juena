@@ -566,7 +566,8 @@ configure_production_compose() {
         *) die "PROD_PROXY_MODE must be auto, shared or standalone." ;;
     esac
     # Stable project/volume names even when called from a different checkout.
-    COMPOSE_PROD=(docker compose -p juena-chatbot -f docker-compose.yml)
+    # Every production service writes to the host journal (prod journal).
+    COMPOSE_PROD=(docker compose -p juena-chatbot -f docker-compose.yml -f deploy/logging/compose.yml)
     if [ "$PROD_PROXY_MODE" = shared ]; then
         COMPOSE_PROD+=(-f docker-compose.shared.yml)
     else
@@ -846,6 +847,98 @@ cmd_prod_logs() { ## Follow production app logs; optionally name another service
     configure_production_compose
     if [ "$#" -eq 0 ]; then set -- juena-chatbot; fi
     "${COMPOSE_PROD[@]}" logs -f "$@"
+}
+
+# ---------------------------------------------------------------------------
+# Production journal
+#
+# Each service writes to the host journal under a fixed tag, so its history
+# outlives the container. These commands read the journal directly: they need
+# neither the Compose configuration nor a running app, and only root may run
+# them, so each read is a recorded sudo event.
+# ---------------------------------------------------------------------------
+
+# The one service-to-tag list: deploy/logging/compose.yml and the shared
+# gateway's compose.yml set these tags.
+JOURNAL_SERVICES=(juena-chatbot juena-rag postgres rag-db rag-init rag-ingest gateway edge)
+journal_tag() {
+    case "$1" in
+        juena-chatbot) echo juena-chatbot ;;
+        juena-rag)     echo juena-rag ;;
+        postgres)      echo juena-postgres ;;
+        rag-db)        echo juena-rag-db ;;
+        rag-init)      echo juena-rag-init ;;
+        rag-ingest)    echo juena-rag-ingest ;;
+        gateway)       echo juena-gateway ;;
+        edge)          echo juena-edge ;;
+        *) return 1 ;;
+    esac
+}
+OPENSANDBOX_UNIT=juena-opensandbox.service
+
+# Python errors and tracebacks, model failures the app answered with a
+# message, Postgres errors and nginx's error lines. Not journal priorities:
+# Docker records everything a container writes to stderr as an error.
+JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|\[(error|crit|alert|emerg)\]'
+
+require_journal_access() {
+    [ "$(id -u)" -eq 0 ] \
+        || die "the server journal is for administrators: run 'sudo ./juena prod $1'"
+    command -v journalctl >/dev/null || die "journalctl not found; run this on the server"
+}
+
+# journalctl, starting from $1 ago unless the arguments choose a start.
+read_journal() {
+    local arg since=(--since "$1")
+    shift
+    for arg in "$@"; do
+        case "$arg" in --since|--since=*|-S|-S?*) since=() ;; esac
+    done
+    journalctl --no-pager --output short-iso ${since[@]+"${since[@]}"} "$@"
+}
+
+cmd_prod_journal() { ## Read a service's history across redeploys (default juena-chatbot, last 24 h)
+    require_journal_access journal
+    local service=juena-chatbot tag
+    case "${1:-}" in ""|-*) ;; *) service="$1"; shift ;; esac
+    if [ "$service" = opensandbox ]; then
+        read_journal -24h -u "$OPENSANDBOX_UNIT" "$@"
+        return
+    fi
+    tag="$(journal_tag "$service")" \
+        || die "unknown service '$service'; choose one of: ${JOURNAL_SERVICES[*]} opensandbox"
+    read_journal -24h -t "$tag" "$@"
+}
+
+cmd_prod_errors() { ## Errors, tracebacks and model failures from every service (default last 24 h)
+    require_journal_access errors
+    local service matches=()
+    for service in "${JOURNAL_SERVICES[@]}"; do
+        matches+=("SYSLOG_IDENTIFIER=$(journal_tag "$service")")
+    done
+    # `+` joins the two groups with OR; a later --grep replaces this one.
+    read_journal -24h "${matches[@]}" + "_SYSTEMD_UNIT=$OPENSANDBOX_UNIT" \
+        --grep "$JOURNAL_ERROR_PATTERN" "$@"
+}
+
+cmd_prod_security() { ## Sign-ins, refusals, new users and key changes (default last 7 days)
+    require_journal_access security
+    read_journal -7d -t "$(journal_tag juena-chatbot)" --grep ' - juena\.security - ' "$@"
+}
+
+cmd_prod_users() { ## List the newest accounts with their last sign-in (default 20)
+    local limit="${1:-20}" database owner
+    case "$limit" in ''|*[!0-9]*|0*) die "usage: juena prod users [NUMBER]" ;; esac
+    configure_production_compose
+    [ "$(production_setting POSTGRES_HOST postgres)" = postgres ] \
+        || die "prod users supports only the bundled postgres service"
+    database="$(production_setting POSTGRES_DB juena)"
+    owner="$(production_setting POSTGRES_USER juena)"
+    _valid_pg_identifier "$database" && _valid_pg_identifier "$owner" \
+        || die "prod users requires plain PostgreSQL database and user identifiers"
+    "${COMPOSE_PROD[@]}" exec -T postgres psql -U "$owner" -d "$database" -v ON_ERROR_STOP=1 -c \
+        "SELECT id, email, display_name, created_at, last_login_at, is_active
+         FROM users ORDER BY created_at DESC LIMIT $limit"
 }
 
 cmd_prod_health() { ## Check public HTTPS API and UI health

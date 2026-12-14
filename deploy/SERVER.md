@@ -179,7 +179,8 @@ sudo ./juena prod doctor
 including secrets. `prod repos-ingest` and `prod up` build the current source as
 needed. Use `prod build` to build without starting services. `prod logs` follows
 app logs, `prod logs juena-rag` follows retrieval logs, and `prod health` checks
-public API/UI HTTPS. The earlier `prod-*` command names remain aliases.
+public API/UI HTTPS. For history and errors across redeploys, see
+[Logs and access](#logs-and-access). The earlier `prod-*` command names remain aliases.
 
 When `/etc/juena-edge` exists, the launcher merges `docker-compose.shared.yml`,
 keeps the standalone gateway disabled, waits for the app's health checks and
@@ -261,6 +262,103 @@ In shared mode eLabFTW and the independent gateway continue running; in
 standalone mode JueNA's gateway stops too. Use `sudo ./juena prod up` to resume.
 A whole-VM shutdown also interrupts eLabFTW and every other service on that VM;
 coordinate that separately. Avoid `down --volumes` on retained data.
+
+## Logs and access
+
+Every production container writes to the host's systemd journal under a fixed
+tag ([deploy/logging/compose.yml](logging/compose.yml)), so its history
+survives `prod up` recreating it. Each line from the API ends with
+`[req=… user=…]`: the request id the browser received as `X-Request-ID`, and
+the signed-in user's id. The Streamlit UI shares the `juena-chatbot` tag but
+writes its own format.
+
+```bash
+sudo ./juena prod errors                  # errors, tracebacks, model failures; last 24 h
+sudo ./juena prod security                # sign-ins, refusals, new users, key changes; last 7 days
+sudo ./juena prod journal juena-rag --since "2026-12-01 08:00"
+sudo ./juena prod journal opensandbox
+sudo ./juena prod users 20                # newest accounts: match a user id to a person
+sudo ./juena prod logs                    # follow the running app
+```
+
+`prod journal` takes `juena-chatbot` (the default), `juena-rag`, `postgres`,
+`rag-db`, `rag-init`, `rag-ingest`, `gateway`, `edge` or `opensandbox`.
+journalctl options pass through, such as `--since`, `--until`, `-f` and
+`-o json`; a `--grep` of your own replaces the command's filter. These
+commands read the journal directly, so they also work while the app or its
+Compose configuration is broken.
+
+| Event | Logged when |
+| --- | --- |
+| `login.success user_id ip` | an IFFLogin sign-in is saved |
+| `user.created user_id email` | someone signs in for the first time |
+| `login.failed reason ip` | IFFLogin's answer is refused: `invalid_response`, `wrong_browser` (started in another browser) or `unknown_or_replayed` |
+| `logout.local user_id`, `logout.idp revoked` | a user signs out, or IFFLogin ends sessions |
+| `credential.saved`, `credential.deleted` `user_id service` | a personal key changes |
+| `session.refused_inactive user_id` | a deactivated account's session is still used |
+| `login.dev_bypass user_id` | the development sign-in is used; never expected here |
+| `model.call_failed operation error_class status` | a provider failure the user saw as a message |
+| `request.failed method path` | an unhandled error; the 500 carries the same request id |
+
+Prompts, answers, file contents, keys, cookies and SAML messages are not
+logged; a second layer masks credentials that slip into a line. Production
+tracebacks keep exception classes and code locations but not their messages.
+Gateway access lines hold the client address, method, path, status and timing,
+without query string, referrer or user agent. Addresses are the gateway's
+connecting peer: both gateways replace `X-Forwarded-For`, which the app trusts
+(`FORWARDED_ALLOW_IPS=*`); keep it that way when changing a gateway.
+
+| To investigate | Run |
+| --- | --- |
+| Repeated sign-in refusals | `sudo ./juena prod security --grep login.failed` |
+| Repeated provider failures for one account | `sudo ./juena prod errors --grep 'model.call_failed.*user=<id>'` |
+| Who a new account is | `user.created` in `prod security`, then `prod users` |
+| Key changes | `sudo ./juena prod security --grep credential` |
+| One failed request | `sudo ./juena prod journal --grep <X-Request-ID>` |
+
+**Who can read logs.** Only administrators, through sudo: the journal commands
+refuse other users, and each read is recorded (`journalctl _COMM=sudo`). Members of
+`adm`, `systemd-journal` and, on some distributions, `wheel` can read the
+journal without sudo, and `docker` membership is equivalent to root. Keep
+human accounts out of these groups (Ubuntu adds the first user to `adm`;
+coordinate with the VM owner) and check:
+
+```bash
+getent group adm systemd-journal wheel docker
+sudo getfacl /var/log/journal/*
+ls -l /var/run/docker.sock /etc/juena
+```
+
+**Retention.** Logs name users and addresses, so they are kept at most 30
+days. The journal is shared by the whole host: agree the limits with the VM
+owner, because they also shorten how long other services' logs are kept.
+Measure the daily volume over a few days (`sudo journalctl --disk-usage`), set
+`SystemMaxUse` in [deploy/logging/journald.conf](logging/journald.conf) to
+hold 30 days of everything, then install it:
+
+```bash
+sudo install -D -m 0644 deploy/logging/journald.conf /etc/systemd/journald.conf.d/juena.conf
+sudo systemctl restart systemd-journald
+systemd-analyze cat-config systemd/journald.conf
+```
+
+Reboot once and confirm `sudo journalctl --list-boots` shows the earlier boot.
+If the size cap is reached first, the oldest entries go before 30 days.
+Backups that include the journal keep it for their own retention period.
+
+**First deployment with the journal.** Containers recreated by `prod up`
+lose their earlier json-file logs. Save them first if you may need them:
+
+```bash
+sudo install -d -m 0700 /root/pre-journald
+for name in $(sudo docker ps -a --format '{{.Names}}' | grep '^juena-'); do
+    sudo docker logs --timestamps "$name" > "/root/pre-journald/$name.log" 2>&1
+done
+sudo chmod 0600 /root/pre-journald/*
+```
+
+In shared mode, update the installed edge configuration as described in
+[SHARED-PROXY.md](SHARED-PROXY.md#source-and-installed-settings).
 
 ## Capacity, persistence and rollback
 

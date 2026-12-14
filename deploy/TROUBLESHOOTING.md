@@ -7,13 +7,17 @@ from the checkout used for deployment with the installed production environment:
 sudo ./juena prod ps -a
 sudo ./juena prod health
 sudo ./juena prod doctor
+sudo ./juena prod errors
 sudo ./juena prod logs --tail 100 juena-chatbot
 sudo ./juena prod logs --tail 100 juena-rag
 sudo ./juena prod sandbox-logs
 ```
 
 Application/RAG logs follow until Ctrl+C; the worker journal prints full lines
-without a pager. `rag-init` exiting with status 0 is expected after schema
+without a pager. `prod errors` lists the last day's errors from every service,
+including those of containers since recreated; a user's report of a failure
+can name the `X-Request-ID` to search for (`prod journal --grep <id>`). See
+[SERVER.md](SERVER.md#logs-and-access). `rag-init` exiting with status 0 is expected after schema
 initialization. A healthy container proves its health check passed, not that
 login, all repository searches, or plotting work. When sharing logs, omit
 credentials, cookies, raw SAML messages and authentication query strings.
