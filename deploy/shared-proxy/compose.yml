@@ -24,11 +24,13 @@ services:
     networks: [edge]
     restart: unless-stopped
     mem_limit: 128m
+    # The host journal keeps gateway lines across container recreation, for
+    # every site this gateway serves: agree it with the eLabFTW owner. Its
+    # retention is the host's (see JueNA's deploy/logging/journald.conf).
     logging:
-      driver: json-file
+      driver: journald
       options:
-        max-size: "10m"
-        max-file: "3"
+        tag: juena-edge
 networks:
   edge:
     external: true

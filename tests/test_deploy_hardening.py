@@ -90,3 +90,77 @@ def test_production_hides_error_traces_and_development_keeps_them() -> None:
 
 def test_the_app_container_cannot_gain_privileges() -> None:
     assert _compose_service("docker-compose.yml")["security_opt"] == ["no-new-privileges:true"]
+
+
+# ---------------------------------------------------------------------------
+# What the gateways and containers log
+#
+# Gateway lines go to the host journal for 30 days, beyond the reach of the
+# app's redaction. JüNA's own lines leave out the query string, the referrer
+# and the user agent, which can carry SAML messages, tokens and names.
+# ---------------------------------------------------------------------------
+
+JUENA_GATEWAYS = [
+    "deploy/nginx.conf",
+    "deploy/shared-proxy/nginx.with-juena.conf",
+    "deploy/shared-proxy/nginx.metadata.conf",
+]
+
+
+def _juena_vhost(path: Path) -> str:
+    """The `server { … }` block that serves JüNA, proxying or not."""
+
+    blocks = re.split(r"(?m)^server \{", path.read_text(encoding="utf-8"))
+    matching = [
+        block for block in blocks
+        if "server_name juena.example.org;" in block or "set $backend juena-chatbot;" in block
+    ]
+    assert len(matching) == 1, f"expected exactly one JüNA server block in {path.name}"
+    return matching[0]
+
+
+@pytest.mark.parametrize("config", JUENA_GATEWAYS)
+def test_the_access_line_names_no_query_referrer_or_agent(config: str) -> None:
+    text = (ROOT / config).read_text(encoding="utf-8")
+    formats = re.findall(r"log_format\s+juena_access\s+'([^']*)';", text)
+
+    assert len(formats) == 1
+    leaking = re.findall(r"\$(request|request_uri|args|query_string|http_\w+|arg_\w+|cookie_\w+)\b", formats[0])
+    assert leaking == []
+    assert "$uri" in formats[0] and "$status" in formats[0]
+
+
+@pytest.mark.parametrize("config", JUENA_GATEWAYS)
+def test_juena_is_logged_in_that_format_with_only_critical_errors(config: str) -> None:
+    block = _juena_vhost(ROOT / config)
+
+    assert re.search(r"(?m)^\s*access_log\s+\S+\s+juena_access;", block)
+    # nginx's error lines quote the request line and the referrer.
+    assert re.search(r"(?m)^\s*error_log\s+\S+\s+crit;", block)
+    for location in re.findall(r"(?m)^\s*location[^{\n]*\{[^}]*\}", block):
+        assert "access_log" not in location and "error_log" not in location, location
+
+
+@pytest.mark.parametrize("config", ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
+def test_the_gateway_replaces_the_forwarded_address(config: str) -> None:
+    """The app trusts the first forwarded address; a client must not choose it."""
+
+    block = _juena_vhost(ROOT / config)
+
+    assert re.search(r"proxy_set_header\s+X-Forwarded-For\s+\$remote_addr;", block)
+    assert "$proxy_add_x_forwarded_for" not in block
+
+
+def test_every_production_service_writes_to_the_journal_and_development_does_not() -> None:
+    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    overlay = yaml.safe_load((ROOT / "deploy/logging/compose.yml").read_text(encoding="utf-8"))["services"]
+    dev = yaml.safe_load((ROOT / "docker-compose.dev.yml").read_text(encoding="utf-8"))["services"]
+
+    # The base sets none, so the overlay's options are not merged into another
+    # driver's (which Docker would refuse) and no `!override` is needed.
+    assert [name for name, service in base.items() if "logging" in service] == []
+    assert set(overlay) == set(base)
+    for name, service in overlay.items():
+        assert service["logging"]["driver"] == "journald", name
+        assert service["logging"]["options"]["tag"].startswith("juena-"), name
+    assert dev["juena-chatbot"]["logging"]["driver"] == "json-file"

@@ -31,6 +31,13 @@ services:
       - JUENA_PUBLIC_URL=${JUENA_PUBLIC_URL:-http://localhost:8080}
       - UI_PUBLIC_URL=${UI_PUBLIC_URL:-http://localhost:9501}
       - SESSION_COOKIE_SECURE=false
+    # Production writes to the host journal instead (deploy/logging/compose.yml).
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+        compress: "true"
 
   # Only native API/UI development needs a host endpoint for retrieval.
   juena-rag:

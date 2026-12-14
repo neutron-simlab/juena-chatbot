@@ -1,0 +1,40 @@
+# Production only: every service writes to the host's systemd journal, which
+# keeps output across container recreation and limits it by age and size (see
+# journald.conf and SERVER.md "Logs and access"). Each tag becomes the
+# journal's SYSLOG_IDENTIFIER; `juena prod errors` and friends read by tag, so
+# keep these in step with `journal_tag` in the launcher.
+#
+# The base file sets no `logging:` for production, so this needs no
+# `!override` and keeps standalone mode on Compose 2.20.
+x-journald: &journald
+  driver: journald
+
+services:
+  postgres:
+    logging:
+      <<: *journald
+      options: {tag: juena-postgres}
+  juena-chatbot:
+    logging:
+      <<: *journald
+      options: {tag: juena-chatbot}
+  rag-db:
+    logging:
+      <<: *journald
+      options: {tag: juena-rag-db}
+  rag-init:
+    logging:
+      <<: *journald
+      options: {tag: juena-rag-init}
+  juena-rag:
+    logging:
+      <<: *journald
+      options: {tag: juena-rag}
+  rag-ingest:
+    logging:
+      <<: *journald
+      options: {tag: juena-rag-ingest}
+  gateway:
+    logging:
+      <<: *journald
+      options: {tag: juena-gateway}

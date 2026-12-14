@@ -8,7 +8,10 @@
 #   Development: docker compose -f docker-compose.yml \
 #                  -f docker-compose.dev.yml up -d
 #   Production:  docker compose -f docker-compose.yml \
+#                  -f deploy/logging/compose.yml \
 #                  --env-file /etc/juena/juena.env --profile server up -d
+#                (`./juena prod up` adds these files; the logging overlay
+#                sends every service's output to the host journal)
 #
 # Security:
 #   - Never commit .env files with actual secrets
@@ -219,12 +222,6 @@ services:
         reservations:
           cpus: '0.5'
           memory: 512M
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-        compress: "true"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health && curl -fsS http://localhost:9501/_stcore/health"]
       interval: 30s
