@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from juena.core.config import global_config
 from juena.server.credentials import CredentialError, Service, change_key, personal_key
-from juena_core.log import security_event
 from juena_core.server.database.connection import get_db_session
 from juena_core.server.identity import SESSION_COOKIE_NAME, Principal, session_principal
 
@@ -82,13 +81,11 @@ async def save_key(service: Service, request: Request, response: Response,
     except (ValidationError, ValueError):
         raise HTTPException(400, "Enter an API key and the displayed service address.") from None
     try:
-        key_status = await change_key(session, user_id=user.id,
-                                      session_token=request.cookies[SESSION_COOKIE_NAME], service=service,
-                                      endpoint=payload.endpoint, key=key)
+        return await change_key(session, user_id=user.id,
+                                session_token=request.cookies[SESSION_COOKIE_NAME], service=service,
+                                endpoint=payload.endpoint, key=key)
     except CredentialError as error:
         raise _refusal(error) from None
-    security_event("credential.saved", user_id=user.id, service=service)
-    return key_status
 
 
 @router.delete("/{service}")
@@ -115,10 +112,8 @@ async def remove_key(service: Service, request: Request, response: Response, end
     _origin(request)
     response.headers["Cache-Control"] = "no-store"
     try:
-        key_status = await change_key(session, user_id=user.id,
-                                      session_token=request.cookies[SESSION_COOKIE_NAME], service=service,
-                                      endpoint=endpoint, key=None)
+        return await change_key(session, user_id=user.id,
+                                session_token=request.cookies[SESSION_COOKIE_NAME], service=service,
+                                endpoint=endpoint, key=None)
     except CredentialError as error:
         raise _refusal(error) from None
-    security_event("credential.deleted", user_id=user.id, service=service)
-    return key_status
