@@ -15,7 +15,8 @@ sudo ./juena prod sandbox-logs
 
 Application/RAG logs follow until Ctrl+C; the worker journal prints full lines
 without a pager. `prod errors` lists the last day's errors from every service,
-including those of containers since recreated; a user's report of a failure
+including containers since recreated, and the gateway's 5xx answers, which
+remain when the app itself is down; a user's report of a failure
 can name the `X-Request-ID` to search for (`prod journal --grep <id>`). See
 [SERVER.md](SERVER.md#logs-and-access). `rag-init` exiting with status 0 is expected after schema
 initialization. A healthy container proves its health check passed, not that

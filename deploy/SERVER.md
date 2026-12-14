@@ -269,11 +269,11 @@ Every production container writes to the host's systemd journal under a fixed
 tag ([deploy/logging/compose.yml](logging/compose.yml)), so its history
 survives `prod up` recreating it. Each line from the API ends with
 `[req=… user=…]`: the request id the browser received as `X-Request-ID`, and
-the signed-in user's id. The Streamlit UI shares the `juena-chatbot` tag but
-writes its own format.
+the signed-in user's id. The Streamlit UI shares the `juena-chatbot` tag and
+the format, without a request id.
 
 ```bash
-sudo ./juena prod errors                  # errors, tracebacks, model failures; last 24 h
+sudo ./juena prod errors                  # errors, tracebacks, model failures, gateway 5xx; last 24 h
 sudo ./juena prod security                # sign-ins, refusals, new users, key changes; last 7 days
 sudo ./juena prod journal juena-rag --since "2026-12-01 08:00"
 sudo ./juena prod journal opensandbox
@@ -303,8 +303,12 @@ Compose configuration is broken.
 Prompts, answers, file contents, keys, cookies and SAML messages are not
 logged; a second layer masks credentials that slip into a line. Production
 tracebacks keep exception classes and code locations but not their messages.
-Gateway access lines hold the client address, method, path, status and timing,
-without query string, referrer or user agent. Addresses are the gateway's
+Access lines, the gateway's and the API's, leave out the query string, which
+can carry SAML messages and file names. Gateway lines hold the client address,
+method, path, status and timing, without referrer or user agent. nginx quotes
+the whole request line in its error lines, so JueNA's are discarded: a failed
+request shows as a 5xx gateway line, which `prod errors` includes, and the
+app's lines say why. Addresses are the gateway's
 connecting peer: both gateways replace `X-Forwarded-For`, which the app trusts
 (`FORWARDED_ALLOW_IPS=*`); keep it that way when changing a gateway.
 
@@ -347,15 +351,31 @@ If the size cap is reached first, the oldest entries go before 30 days.
 Backups that include the journal keep it for their own retention period.
 
 **First deployment with the journal.** Containers recreated by `prod up`
-lose their earlier json-file logs. Save them first if you may need them:
+lose their earlier json-file logs. Save them first if you may need them. The
+whole copy runs in one root shell, because a redirect outside it would be
+opened by your own account, which cannot write to `/root`. It stops at the
+first failure:
 
 ```bash
-sudo install -d -m 0700 /root/pre-journald
-for name in $(sudo docker ps -a --format '{{.Names}}' | grep '^juena-'); do
-    sudo docker logs --timestamps "$name" > "/root/pre-journald/$name.log" 2>&1
+sudo sh -euc '
+umask 077
+dir=/root/pre-journald
+install -d -m 0700 "$dir"
+names=$(docker ps -a --format "{{.Names}}" | grep "^juena-")
+for name in $names; do
+    docker logs --timestamps "$name" > "$dir/$name.log" 2>&1 \
+        || { echo "could not save $name; see $dir/$name.log" >&2; exit 1; }
+    echo "$name: $(wc -l < "$dir/$name.log") lines"
 done
-sudo chmod 0600 /root/pre-journald/*
+ls -l "$dir"
+echo "All saved."
+'
 ```
+
+Run `prod up` only after it ends with `All saved.`, having listed every
+`juena-` container with a `-rw-------` file. A container that never wrote
+anything has 0 lines; with no `juena-` container at all there is nothing to
+save, and the command stops without output.
 
 In shared mode, update the installed edge configuration as described in
 [SHARED-PROXY.md](SHARED-PROXY.md#source-and-installed-settings).
