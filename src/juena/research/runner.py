@@ -30,6 +30,7 @@ from juena_core.log import (
 )
 from juena_core.filesystem import get_filesystem
 
+from juena.core.config import global_config
 from juena.core.personal_models import credential_error_message
 from juena.research import jobs
 from juena.research.constants import DEFAULT_TIMEOUT_SECONDS, TIMEOUT_MESSAGE
@@ -219,6 +220,10 @@ async def lifespan() -> AsyncIterator[None]:
     Yields:
         Nothing; the server runs inside this block.
     """
+    if not global_config.BACKGROUND_RESEARCH:
+        logger.info("Background research is off: queued jobs are left for another server")
+        yield
+        return
     poller = asyncio.create_task(_poll(), name="research-poller", context=contextvars.Context())
     try:
         yield

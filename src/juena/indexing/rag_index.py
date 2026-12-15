@@ -34,12 +34,15 @@ class RagVectorIndex:
     only configuration it needs is where that service is.
     """
 
-    def __init__(self, url: str, *, timeout: float | None = None) -> None:
+    def __init__(
+        self, url: str, *, timeout: float | None = None, scope: frozenset[str] | None = None
+    ) -> None:
         """Initialize the client.
 
         Args:
             url: Where juena-rag is, e.g. ``http://juena-rag:8000``.
             timeout: Request timeout in seconds; None uses the client's default.
+            scope: The only repositories to list and search; None for all.
 
         Raises:
             ImportError: The juena-rag client package is not installed.
@@ -56,6 +59,11 @@ class RagVectorIndex:
             url, timeout=DEFAULT_TIMEOUT if timeout is None else timeout
         )
         self._url = url
+        self._scope = scope
+
+    def _sources(self) -> list[Any]:
+        return [source for source in self._store.list_sources()
+                if self._scope is None or source.source_id in self._scope]
 
     # ----------------------------------------------------------------- #
     # What `repo_search` calls
@@ -115,7 +123,7 @@ class RagVectorIndex:
     @property
     def repo_ids(self) -> list[str]:
         """Which repositories the store holds. The catalogue, not a local config."""
-        return [source.source_id for source in self._store.list_sources()]
+        return [source.source_id for source in self._sources()]
 
     def collection_count_existing(self, repo_id: str) -> int | None:
         """Count the chunks the store holds for one repository.
@@ -130,7 +138,7 @@ class RagVectorIndex:
         Returns:
             The chunk count, or ``None`` if the store lacks the repository.
         """
-        for source in self._store.list_sources():
+        for source in self._sources():
             if source.source_id == repo_id:
                 return source.chunk_count
         return None
@@ -145,7 +153,7 @@ class RagVectorIndex:
         """
         return [
             {"repo_id": source.source_id, "chunks": source.chunk_count}
-            for source in self._store.list_sources()
+            for source in self._sources()
         ]
 
     def indexed_revisions(self) -> dict[str, str]:
@@ -160,7 +168,7 @@ class RagVectorIndex:
         """
         return {
             source.source_id: source.active_revision
-            for source in self._store.list_sources()
+            for source in self._sources()
         }
 
     def ping(self) -> None:
@@ -179,6 +187,10 @@ class RagVectorIndex:
         n_results: int,
         where: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
+        if self._scope is not None:
+            sources = [source for source in sources if source in self._scope]
+            if not sources:
+                return []
         wanted = n_results * OVERFETCH if where else n_results
         result = self._store.search(
             query,
@@ -188,6 +200,8 @@ class RagVectorIndex:
         )
 
         hits = [_as_chatbot_hit(hit) for hit in result.hits]
+        if self._scope is not None:
+            hits = [hit for hit in hits if hit["repo_id"] in self._scope]
         if where:
             hits = [hit for hit in hits if _matches(hit, where)]
         return hits[:n_results]
@@ -259,5 +273,7 @@ def build_search_index() -> RagVectorIndex:
             "http://127.0.0.1:8100 natively."
         )
 
+    from juena.indexing.repo_config import repository_scope
+
     logger.info("Repository search is served by juena-rag at %s", url)
-    return RagVectorIndex(url)
+    return RagVectorIndex(url, scope=repository_scope())

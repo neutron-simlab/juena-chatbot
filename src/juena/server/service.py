@@ -88,6 +88,15 @@ async def _optional_saml_lifespan() -> AsyncGenerator[None, None]:
         yield
 
 
+def _development_routers() -> tuple:
+    """Routes only a development API serves: what `juena eval-run` checks."""
+    if not global_config.AUTH_DEV_BYPASS:
+        return ()
+    from juena.server.eval_endpoints import router as eval_router
+
+    return (eval_router,)
+
+
 # Docling without OCR, for PDF uploads; the models load on the first PDF.
 PDF_SETTINGS = PdfSettings(
     max_pages=global_config.JUENA_PDF_MAX_PAGES,
@@ -141,7 +150,7 @@ app = create_app(
     ),
     title="juena",
     version="1.0.0",
-    extra_routers=(auth_router, credential_router, research_router),
+    extra_routers=(auth_router, credential_router, research_router, *_development_routers()),
     # Entered in this order inside the database lifespan, and unwound in
     # reverse before it. Research starts last so recovery can build agents only
     # after their resources are ready; it stops before those resources close.

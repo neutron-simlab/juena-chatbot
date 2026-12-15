@@ -1024,3 +1024,51 @@ async def test_lifespan_polls_once_per_job_and_cancels_only_local_tasks(monkeypa
         assert starts == 1
     assert cancelled.is_set()
     assert runner._running == {}
+
+
+# --------------------------------------------------------------------------- #
+# BACKGROUND_RESEARCH=false: `juena eval-serve`
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_without_background_research_queued_jobs_are_left_alone(monkeypatch):
+    """An evaluation server shares the development database but not its research."""
+    from juena.core.config import global_config
+
+    polls = 0
+
+    async def active_ids():
+        nonlocal polls
+        polls += 1
+        return [uuid4()]
+
+    monkeypatch.setattr(global_config, "BACKGROUND_RESEARCH", False)
+    monkeypatch.setattr(runner.jobs, "active_ids", active_ids)
+    monkeypatch.setattr(runner, "POLL_SECONDS", 0.01)
+    async with runner.lifespan():
+        await asyncio.sleep(0.05)
+    assert polls == 0
+    assert runner._running == {}
+
+
+@pytest.mark.asyncio
+async def test_without_background_research_nothing_is_queued(monkeypatch):
+    from juena.core.config import global_config
+
+    async def create(**_):
+        raise AssertionError("queued a research job")
+
+    monkeypatch.setattr(global_config, "BACKGROUND_RESEARCH", False)
+    monkeypatch.setattr("juena.tools.research.jobs.create", create)
+    tools = {tool.name: tool for tool in build_research_tools(["software-specialist"])}
+    runtime = SimpleNamespace(
+        context=SimpleNamespace(user_id=str(uuid4()), thread_id="t1", provider="blablador", model="m"),
+        tool_call_id="call-1",
+    )
+
+    answer = await tools["start_research"].coroutine(
+        specialist="software-specialist", objective="anything", runtime=runtime
+    )
+
+    assert "Background research is off" in answer

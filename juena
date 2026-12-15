@@ -363,6 +363,36 @@ cmd_langfuse_check() { ## Prove Langfuse stores traces sent with .env's keys
     uv run python scripts/langfuse_check.py "$LANGFUSE_URL"
 }
 
+# Evaluation questions are public, so the API that answers them may reach only
+# the dataset's repositories: REPO_SCOPE limits its catalogue, search and clones,
+# and its own clone directory keeps /repos free of any other.
+EVAL_REPO_CACHE_DIR="${EVAL_REPO_CACHE_DIR:-$REPO_ROOT/data/eval-repos}"
+
+eval_scope() {
+    sed -n 's/.*"repo": *"\([^"]*\)".*/\1/p' eval/software-repos.jsonl | sort -u | paste -sd, -
+}
+
+cmd_eval_serve() { ## Run the dev API on only the eval/ repositories, for eval-run
+    [ -f .env ] || die ".env is missing. Run 'juena env' first."
+    REPO_SCOPE="$(eval_scope)"
+    [ -n "$REPO_SCOPE" ] || die "eval/software-repos.jsonl names no repositories."
+    # No reload: a restart would cut the answers being streamed. No background
+    # research: the questions are answered in the foreground, and research the
+    # development database has queued is not this server's. Traces go to the
+    # Langfuse eval-run reads, by the host's address, not the container's.
+    export REPO_SCOPE REPO_CACHE_DIR="$EVAL_REPO_CACHE_DIR" RELOAD=false BACKGROUND_RESEARCH=false \
+        LANGFUSE_BASE_URL="$LANGFUSE_URL"
+    cmd_run "$@"
+}
+
+# Development only: it signs in through AUTH_DEV_BYPASS. The API must be
+# `juena eval-serve`, tracing into this Langfuse.
+cmd_eval_run() { ## Run eval/ questions through eval-serve as a Langfuse experiment (--check, --limit N)
+    [ -f .env ] || die ".env is missing. Run 'juena env' first."
+    export REPO_CACHE_DIR="$EVAL_REPO_CACHE_DIR"
+    uv run python scripts/eval_run.py --langfuse "$LANGFUSE_URL" "$@"
+}
+
 cmd_langfuse_down() { ## Stop Langfuse, keeping its traces
     require_langfuse_env
     "${COMPOSE_LANGFUSE[@]}" down "$@"

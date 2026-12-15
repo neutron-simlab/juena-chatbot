@@ -75,6 +75,20 @@ def _resolve_config_path() -> Path:
     return repo_root() / "config" / "repositories.yaml"
 
 
+def repository_scope() -> frozenset[str] | None:
+    """Return the repository ids ``REPO_SCOPE`` limits this deployment to.
+
+    A comma-separated list. An evaluation run sets it so that public questions
+    can only reach public repositories: repositories outside it are neither
+    configured, listed, searched nor cloned. Unset, nothing is limited.
+
+    Returns:
+        The ids, or None when every repository is in scope.
+    """
+    ids = frozenset(part.strip() for part in os.getenv("REPO_SCOPE", "").split(",") if part.strip())
+    return ids or None
+
+
 def load_repo_configs(config_path: Path | None = None) -> list[RepoConfig]:
     """Parse the YAML config and return a list of ``RepoConfig`` objects.
 
@@ -83,8 +97,8 @@ def load_repo_configs(config_path: Path | None = None) -> list[RepoConfig]:
             ``config/repositories.yaml``.
 
     Returns:
-        One configuration per entry with a ``source.url``; empty when the file
-        does not exist.
+        One configuration per entry with a ``source.url`` that is in
+        :func:`repository_scope`; empty when the file does not exist.
     """
     config_path = config_path or _resolve_config_path()
     if not config_path.exists():
@@ -94,8 +108,11 @@ def load_repo_configs(config_path: Path | None = None) -> list[RepoConfig]:
     with open(config_path) as f:
         raw = yaml.safe_load(f)
 
+    scope = repository_scope()
     repos: list[RepoConfig] = []
     for entry in raw.get("repositories", []):
+        if scope is not None and entry.get("id") not in scope:
+            continue
         src_raw = entry.get("source", {})
         url = src_raw.get("url", "")
         if not url:
