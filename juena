@@ -942,6 +942,7 @@ Description=Delete JueNA's Langfuse data older than $LANGFUSE_RETENTION_DAYS day
 
 [Service]
 Type=oneshot
+Environment="PROD_LANGFUSE_ENV_FILE=$PROD_LANGFUSE_ENV_FILE"
 ExecStart="$REPO_ROOT/juena" prod langfuse-prune
 SyslogIdentifier=juena-langfuse-prune
 EOF
@@ -964,9 +965,9 @@ EOF
 cmd_prod_langfuse_down() { ## Stop production Langfuse, keeping its traces and accounts
     require_langfuse_production langfuse-down
     [ "$#" -eq 0 ] || die "usage: sudo ./juena prod langfuse-down"
-    # Nothing to prune while it is down; langfuse-up catches up at once.
-    systemctl disable --now juena-langfuse-prune.timer 2>/dev/null || true
     "${COMPOSE_LANGFUSE_PROD[@]}" down
+    # Only once it is down: nothing to prune then, and langfuse-up catches up.
+    systemctl disable --now juena-langfuse-prune.timer 2>/dev/null || true
 }
 
 cmd_prod_langfuse_status() { ## Show production Langfuse's services, health and last pruning
@@ -1031,7 +1032,7 @@ OPENSANDBOX_UNIT=juena-opensandbox.service
 # a 5xx status: when the app is down, those may be the only trace. Not journal
 # priorities: Docker records everything a container writes to stderr as an
 # error.
-JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|tracing\.export_failed|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
+JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|tracing\.export_failed|prune\.overdue|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
 
 # Logs and accounts name users: only root reads them, so each read is a
 # recorded sudo event. Checked before any file or Docker access.

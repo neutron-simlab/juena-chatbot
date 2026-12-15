@@ -118,6 +118,19 @@ def test_clickhouse_keeps_only_the_query_log_and_for_30_days() -> None:
     assert len(tables) == len(removed) + 1
 
 
+def test_daily_pruning_drops_only_the_log_tables_that_are_switched_off() -> None:
+    """Other tables can live in ClickHouse's system database too; those stay."""
+
+    import re
+    import xml.etree.ElementTree as ET
+
+    prune = (ROOT / "deploy/langfuse/prune.mjs").read_text(encoding="utf-8")
+    listed = set(re.findall(r'"([a-z0-9_]+)"', re.search(r"const RETIRED_LOGS = \[(.*?)\];", prune, re.S).group(1)))
+    tables = ET.parse(ROOT / "deploy/langfuse/clickhouse/system-logs.xml").getroot()
+    assert listed == {table.tag for table in tables if table.get("remove") == "1"}
+    assert "query_log" not in listed, "Langfuse reads the active query log"
+
+
 # --- port 8443 ----------------------------------------------------------------
 
 

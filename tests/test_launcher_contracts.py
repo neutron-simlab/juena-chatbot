@@ -604,6 +604,8 @@ def test_errors_cover_every_service_and_the_sandbox_without_compose(tmp_path: Pa
         "2026-12-14 - juena_core.server.api.endpoints - WARNING - model.call_failed operation=stream",
         # Langfuse is missing runs.
         "2026-12-15 - juena.server.tracing - WARNING - tracing.export_failed spans=12 [req=- user=-]",
+        # Langfuse is not deleting what pruning asked it to.
+        "WARNING prune.overdue traces=3 scores=0 before=2026-11-14T03:30:00.000Z",
         "2026-12-14 - juena_core.server.service - ERROR - request.failed method=GET",
         "Traceback (most recent call last):",
         "2026/12/14 [crit] 21#21: SSL_do_handshake() failed",
@@ -690,6 +692,7 @@ case "$*" in
   *'config --environment') printf 'ENVIRONMENT=production\\nJUENA_PUBLIC_URL=%s\\n' "${TEST_PUBLIC_URL:-https://juena.example}" ;;
   'volume ls '*) printf '%b' "${TEST_VOLUMES:-}" ;;
   *' exec -T '*) cat > "$COMMAND_LOG.stdin"; exit "${TEST_EXEC_FAILURE:-0}" ;;
+  *' down') exit "${TEST_DOWN_FAILURE:-0}" ;;
 esac
 ''')
     for name in ("systemctl", "journalctl"):
@@ -805,8 +808,18 @@ def test_langfuse_up_and_down_use_production_and_keep_its_data(tmp_path: Path) -
 
     result, commands = _langfuse_run(tmp_path, env, "langfuse-down")
     assert result.returncode == 0, result.stderr
-    assert commands.splitlines()[-1] == f"{project} down"
-    assert "systemctl disable --now juena-langfuse-prune.timer" in commands.splitlines()
+    assert commands.splitlines()[-2:] == [f"{project} down", "systemctl disable --now juena-langfuse-prune.timer"]
+
+
+def test_a_failed_langfuse_down_keeps_pruning_scheduled(tmp_path: Path) -> None:
+    """If the stack may still be running, it still needs its daily pruning."""
+
+    env = _langfuse_launcher(tmp_path)
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
+    env["TEST_DOWN_FAILURE"] = "1"
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-down")
+    assert result.returncode != 0
+    assert "systemctl disable" not in commands
 
 
 def test_langfuse_up_expires_event_files_and_installs_the_daily_prune(tmp_path: Path) -> None:
@@ -829,6 +842,8 @@ def test_langfuse_up_expires_event_files_and_installs_the_daily_prune(tmp_path: 
 
     service = (tmp_path / "systemd/juena-langfuse-prune.service").read_text()
     assert f'ExecStart="{tmp_path}/juena" prod langfuse-prune' in service
+    # The timer prunes the installation it was set up for, not the default path.
+    assert f'Environment="PROD_LANGFUSE_ENV_FILE={tmp_path / "langfuse.env"}"' in service
     assert "SyslogIdentifier=juena-langfuse-prune" in service
     timer = (tmp_path / "systemd/juena-langfuse-prune.timer").read_text()
     assert "Persistent=true" in timer and "OnCalendar=" in timer
