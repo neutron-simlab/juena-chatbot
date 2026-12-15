@@ -126,6 +126,7 @@ services:
       # Logs go to the console, hence the journal and its retention, instead
       # of files in a volume nothing prunes.
       - ./clickhouse/logging.xml:/etc/clickhouse-server/config.d/juena-logging.xml:ro
+      - ./clickhouse/system-logs.xml:/etc/clickhouse-server/config.d/juena-system-logs.xml:ro
     healthcheck:
       test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
       interval: 5s

@@ -97,6 +97,20 @@ def test_clickhouse_logs_to_the_console_only() -> None:
     assert '<log remove="remove"/>' in logging and '<errorlog remove="remove"/>' in logging
 
 
+def test_clickhouse_keeps_its_own_log_tables_no_longer_than_the_traces() -> None:
+    """Langfuse reads none of them; the query log holds query text such as UI searches."""
+
+    import xml.etree.ElementTree as ET
+
+    mounts = {volume.split(":")[1]: volume.split(":")[0] for volume in _services()["clickhouse"]["volumes"]}
+    assert mounts["/etc/clickhouse-server/config.d/juena-system-logs.xml"] == "./clickhouse/system-logs.xml"
+    tables = ET.parse(ROOT / "deploy/langfuse/clickhouse/system-logs.xml").getroot()
+    removed = {table.tag for table in tables if table.get("remove") == "1"}
+    assert removed == {"trace_log", "text_log", "opentelemetry_span_log", "asynchronous_metric_log",
+                       "metric_log", "latency_log"}
+    assert tables.find("query_log/ttl").text == "event_date + INTERVAL 30 DAY DELETE"
+
+
 # --- port 8443 ----------------------------------------------------------------
 
 
