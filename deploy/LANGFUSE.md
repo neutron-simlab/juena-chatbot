@@ -46,12 +46,13 @@ Read `LANGFUSE_INIT_USER_PASSWORD` locally as root for the first login. Setup
 backs up the chatbot's environment and installs the project keys. If setup is
 interrupted, rerun it with the original email and URL to finish with the same
 credentials. A completed installation refuses further setup attempts.
-`langfuse-status` shows health and `langfuse-down` preserves data and accounts.
+`langfuse-status` shows health and the last pruning; `langfuse-down` preserves
+data and accounts.
 
 **Before collecting user conversations**, agree the disclosure with the data
 protection officer, verify capacity with representative synthetic runs, and
-verify deletion after 30 days in both ClickHouse and object storage. Pruning
-is pending. Keep `LANGFUSE_TRACING=false` until these checks are complete.
+verify deletion after 30 days in both ClickHouse and object storage (see
+Retention below). Keep `LANGFUSE_TRACING=false` until these checks are complete.
 Once approved, set it to `true` in `/etc/juena/juena.env` and run
 `sudo ./juena prod up`. The chatbot sends traces to `http://langfuse-web:3000`
 over the private production network.
@@ -59,11 +60,48 @@ over the private production network.
 - **Upgrade:** change the web and worker image tags together (one release) and
   run `langfuse-up`.
 - **Logs:** `sudo ./juena prod journal langfuse-web`, and likewise
-  `langfuse-worker`, `langfuse-clickhouse`, `langfuse-minio`, `langfuse-redis`
-  and `langfuse-postgres`.
+  `langfuse-worker`, `langfuse-clickhouse`, `langfuse-minio`, `langfuse-redis`,
+  `langfuse-postgres` and `langfuse-prune`.
 - **Memory limits:** web and worker 1 GB each, ClickHouse 3 GB, Postgres and
   MinIO 512 MB each, Redis 256 MB. These are starting values: check them
   against the VM's use before turning tracing on.
+
+### Retention (30 days)
+
+Langfuse's own retention setting is an Enterprise feature, so JüNA deletes
+old data itself. Each store has its own rule:
+
+| Store | What it holds | How it is deleted |
+| --- | --- | --- |
+| Traces (ClickHouse) | What the UI and API show | A daily timer runs `prod langfuse-prune` |
+| Raw event files (MinIO, `events/`) | Each upload's full text, several traces per file | A MinIO expiry rule deletes files older than 30 days |
+| ClickHouse's own logs | Its query log holds query text such as UI searches | The query log expires after 30 days; six other system logs are switched off (`clickhouse/system-logs.xml`) |
+
+- **Rule:** a trace that *started* more than 30 days ago is deleted as a whole,
+  including any later parts. A long chat therefore loses its oldest traces first.
+- **Deletion is asynchronous.** `prune` reports `prune.completed traces=N` once
+  Langfuse has accepted the request; the traces disappear about a minute later.
+  `sudo ./juena prod langfuse-prune --dry-run` counts what is still due.
+- **Why the expiry rule:** deleting a trace leaves its raw event file, because
+  one file holds several traces. The rule removes these files after 30 days.
+- **Timer:** `langfuse-up` installs `juena-langfuse-prune.timer` (daily at 03:30,
+  catching up after downtime) and sets the expiry rule; `langfuse-down`
+  disables the timer. Its output goes to the journal as `juena-langfuse-prune`,
+  and a failure (`ERROR prune.failed`) shows in `sudo ./juena prod errors`.
+- **The timer runs this checkout's `./juena` as root.** Only administrators
+  may be able to write to the checkout and its parent directories.
+- **Backups** of the Langfuse volumes have their own retention: decide it
+  separately, since they keep traces past 30 days.
+- **Installations started before this setting** keep their old log tables:
+  the six switched-off logs, and the earlier query log renamed `query_log_<N>`
+  without an expiry. They hold no traces. List them, then drop each one once
+  (`DROP TABLE system.<name>`):
+
+  ```bash
+  cd deploy/langfuse && sudo docker compose -p juena-langfuse-prod -f production.compose.yml \
+      --env-file /etc/juena/langfuse.env exec clickhouse sh -c \
+      'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -q "SHOW TABLES FROM system LIKE '"'"'%_log%'"'"'"'
+  ```
 
 ## Development
 
