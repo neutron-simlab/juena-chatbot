@@ -49,10 +49,16 @@ credentials. A completed installation refuses further setup attempts.
 `langfuse-status` shows health and the last pruning; `langfuse-down` preserves
 data and accounts.
 
-**Before collecting user conversations**, agree the disclosure with the data
-protection officer, verify capacity with representative synthetic runs, and
-verify deletion after 30 days in both ClickHouse and object storage (see
-Retention below). Keep `LANGFUSE_TRACING=false` until these checks are complete.
+**Before collecting user conversations**, keep `LANGFUSE_TRACING=false` until:
+
+- the data protection officer has agreed the user notice (wording under
+  Retention below);
+- capacity is verified with representative synthetic runs;
+- a synthetic trace has been followed through the VM's daily timer until both
+  its ClickHouse files and its raw MinIO event file are gone;
+- if the Langfuse volumes are backed up, the notice states how long backup
+  copies are kept.
+
 Once approved, set it to `true` in `/etc/juena/juena.env` and run
 `sudo ./juena prod up`. The chatbot sends traces to `http://langfuse-web:3000`
 over the private production network.
@@ -86,11 +92,21 @@ submits deletions; Langfuse carries them out in the background.
 **Expected timeline** while the timer and Langfuse's worker run: due data is
 gone from the UI and API within a day of becoming due (the next run plus a
 few minutes), and its original ClickHouse files are gone after the run after
-that plus ClickHouse's 8-minute clean-up (`old_parts_lifetime`). So data is
-kept for 30 days and removed within about two more days. If deletion falls
-behind, the next run logs `WARNING prune.overdue`, which `prod errors` lists.
-The first run on an installation that already holds older data warns once too.
-Tell users "30 days, then deleted within a few days", not "deleted at 30 days".
+that plus ClickHouse's 8-minute clean-up (`old_parts_lifetime`). Langfuse
+deletes asynchronously, so a backlog or an outage can carry deletion past
+day 30; do not promise a fixed deletion date.
+
+**User notice** (agree it with the data protection officer):
+
+> JüNA records a diagnostic trace for each chat request. Each trace becomes
+> due for automatic deletion 30 days after the request starts. Cleanup runs
+> daily and can take several additional days to finish, or longer after an
+> outage.
+
+**`WARNING prune.overdue`** means a trace or score older than 31 days is
+still readable through the API. It can fire on the first run, when older data
+was already there, and it cannot confirm physical deletion. `prod errors`
+lists it.
 
 - **A trace that started before the cutoff goes as a whole,** later parts
   and scores included. A long chat therefore loses its oldest traces first.
@@ -109,8 +125,8 @@ Tell users "30 days, then deleted within a few days", not "deleted at 30 days".
   table is switched off. The daily run drops leftovers of exactly those tables,
   including numbered copies such as `query_log_0`; no manual step is needed.
 - **Checking:** `sudo ./juena prod langfuse-prune --dry-run` counts what is
-  due and warns about anything overdue. Its output, `prune.submitted …`, lists
-  requests, not finished deletions.
+  due and prints `prune.overdue` as defined above. A real run's
+  `prune.submitted …` lists requests, not finished deletions.
 - **Timer:** `langfuse-up` installs `juena-langfuse-prune.timer` (daily at 03:30,
   catching up after downtime), pointed at the installation's env file, and
   sets the expiry rule. `langfuse-down` disables the timer only once the stack
