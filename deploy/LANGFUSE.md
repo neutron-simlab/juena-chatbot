@@ -113,14 +113,19 @@ their arguments and results, file names and contents the model read, error
 messages, timings and token usage. `src/juena/server/tracing.py` cleans each
 span just before it leaves the process:
 
-- **Structure is kept.** Inputs and outputs that are JSON are cleaned field by
-  field and written back as JSON, so the question, the final answer, the
-  tool results and the token counts stay where an evaluator reads them.
+- **Structure is kept.** Inputs and outputs that are JSON (leading
+  whitespace allowed) are cleaned field by field and written back as JSON, so
+  the question, the final answer, the tool results and the token counts stay
+  where an evaluator reads them.
 - **Credentials are masked** with the same redaction as the journal: `sk-`
   keys, `Bearer`/`Basic` credentials, credentials in URLs, cookies, SAML data,
   and the text values of token, secret, password, API key, session, cookie
   and authorization fields (fields ending in `id` excepted; numbers, such as
-  token counts, are kept).
+  token counts, are kept). The SAML fields `SAMLRequest`, `SAMLResponse`,
+  `RelayState`, `SigAlg` and `Signature` are masked too; a lowercase
+  `signature`, such as a function's in a repository answer, is kept. The same
+  rule applies whether the field is in JSON text or the SDK has written it
+  as an attribute named after the field (`langfuse.observation.metadata.password`).
   On top of that, the key formats of JüNA's own services are masked in any
   text: Tavily (`tvly-…`), Context7 (`ctx7sk-…`) and Blablador's Helmholtz
   Codebase tokens (`glpat-…`, also with an instance prefix). Free-form secrets
@@ -142,7 +147,9 @@ span just before it leaves the process:
   | Span events and links | Not sent |
 
   A user id is replaced inside text once the user has run something in this
-  process; a user id of someone else that appears in text (a path, say) stays.
+  process, and stays known until the process stops, so a long research job's
+  owner is still replaced when its spans leave. A user id of someone who has
+  not run anything in this process stays.
   Losing or changing the key starts new pseudonyms, and a user's old traces
   stop grouping with new ones. Without a key, development makes one up at
   each start. The pseudonym does not hide who a user is from someone who
@@ -181,6 +188,8 @@ uv run --extra dev pytest tests/test_tracing_readback.py
 
 ## What gets lost, and when
 
+- **A span that can't be cleaned** is left out, never sent uncleaned; the rest
+  of its batch is still sent, and it counts in `tracing.export_failed`.
 - **Langfuse down.** Chats keep working. The SDK buffers spans in memory and
   retries for a while, but it does not store them on disk. Traces produced
   during a longer Langfuse outage can be lost. The journal says so, at most
