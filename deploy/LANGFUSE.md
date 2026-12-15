@@ -235,7 +235,7 @@ Each question becomes one item of the run, in the dataset named after the file
 |---|---|
 | Input | `question` |
 | Expected output | `file` and `symbol` that answer it |
-| Output | `answer`; `evidence`, each tool JüNA called with its input and result, clipped to 4,000 characters; `consulted`, the files tools returned; `evidence_complete`; `outcomes`, how each JüNA run ended; `models`, `model_calls`, `tokens` and `seconds` from JüNA's trace; `chat`; `juena_traces` |
+| Output | `answer`; `evidence`, each tool JüNA called with its input and whole result, a specialist's reply kept as a `report`; `consulted`, the files tools returned; `evidence_complete`; `outcomes`, how each JüNA run ended; `models`, `model_calls`, `tokens` and `seconds` from JüNA's trace; `chat`; `juena_traces` |
 
 The item's trace shares a session with JüNA's own trace (the chat id), so the
 full agent run is one click away. The experiment trace itself makes no model
@@ -275,6 +275,8 @@ in the development project:
    `evidence` and `answer` to the output (`$.evidence`, `$.answer`). Both
    models return the verdict and its reasoning as structured output. Saving
    an evaluator through the API does not test its model; judging does.
+   After changing `eval/judge.md`, update both evaluators' prompt
+   (`PATCH /api/public/v2/evaluators/<id>`); rules use the latest version.
 3. **Evaluation rule:** enabled, with both evaluators, filtered to the
    dataset (`datasetId`) and to root observations (`isRootObservation` is
    true), so each item is judged once. A rule judges only experiments run

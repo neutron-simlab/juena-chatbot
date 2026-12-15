@@ -269,12 +269,23 @@ def test_an_invented_answer_after_a_failed_read_scores_as_such() -> None:
     assert _score(eval_run.expected_file_consulted, answer, rows).value == 0.0
 
 
-def test_consulting_is_read_before_the_evidence_is_clipped() -> None:
+def test_the_judge_gets_each_result_whole() -> None:
+    """A line deep in a long search result stays in the evidence the judge reads."""
+
     listing = "\n".join(f"/repos/r/pkg/other{n}.py:\n  1: thing" for n in range(400))
-    rows = [_root(), _tool("grep", {"pattern": "thing"}, listing + "\n/repos/r/pkg/models/mod.py:\n  1: thing")]
-    found = eval_run.juena_evidence(rows, complete=True)
-    assert found["evidence"][0]["output"].endswith(" […]")
+    result = listing + "\n/repos/r/pkg/models/mod.py:\n  1: from scipy.special import gammaln"
+    found = eval_run.juena_evidence([_root(), _tool("grep", {"pattern": "thing"}, result)], complete=True)
+    assert found["evidence"][0]["output"] == result
     assert "r/pkg/models/mod.py" in found["consulted"]
+
+
+def test_a_specialists_reply_is_a_report_not_tool_output() -> None:
+    rows = [_root(), _tool("task", {"description": "Find it"}, "It is `f()` in pkg/models/mod.py.", start="1"),
+            _tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_OK, start="2")]
+    report, read = eval_run.juena_evidence(rows, complete=True)["evidence"]
+    assert report == {"tool": "task", "input": json.dumps({"description": "Find it"}),
+                      "report": "It is `f()` in pkg/models/mod.py."}
+    assert set(read) == {"tool", "input", "output"}
 
 
 def test_an_incomplete_trace_leaves_consulting_unscored() -> None:
@@ -301,7 +312,7 @@ def test_evidence_is_juenas_tool_calls_in_order_with_its_usage() -> None:
     assert found["juena_traces"] == ["t1", "t2"]
     assert (found["models"], found["model_calls"], found["tokens"], found["seconds"]) == (["m1", "m2"], 2, 142, 12.5)
     assert [step["tool"] for step in found["evidence"]] == ["grep", "read_file"]
-    assert found["evidence"][1]["output"] == "x" * eval_run.EVIDENCE_CHARS + " […]"
+    assert found["evidence"][1]["output"] == "x" * 5000
 
 
 class _Clock:
@@ -352,7 +363,7 @@ def test_a_trace_that_never_ends_is_marked_incomplete() -> None:
 
 def test_a_run_that_failed_before_its_trace_is_not_waited_for() -> None:
     clock = _Clock()
-    found = eval_run.wait_for_run(lambda: [], lambda traces: {"session": "provider_failed"}, None, wait=60,
+    found = eval_run.wait_for_run(list, lambda traces: {"session": "provider_failed"}, None, wait=60,
                                   poll=5, sleep=clock.sleep, clock=clock)
     assert (found["outcomes"], clock.now) == ({"session": "provider_failed"}, 0)
 

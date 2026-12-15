@@ -43,7 +43,9 @@ from dotenv import load_dotenv
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = REPO_ROOT / "eval/software-repos.jsonl"
 FIELDS = ("id", "repo", "revision", "question", "expected_file", "expected_symbol")
-EVIDENCE_CHARS = 4000
+# The supervisor delegates to a specialist through `task`; its result is the
+# specialist's own report, not something a tool read.
+REPORT_TOOLS = {"task"}
 EVIDENCE_WAIT_SECONDS = 180
 EVIDENCE_POLL_SECONDS = 5
 # A repository path with at least one directory, optionally behind JüNA's
@@ -246,10 +248,6 @@ def _message(value: Any) -> tuple[str, str | None]:
     return text, None
 
 
-def _clip(text: str) -> str:
-    return text if len(text) <= EVIDENCE_CHARS else text[:EVIDENCE_CHARS] + " […]"
-
-
 def _hits(value: Any) -> list[dict]:
     if isinstance(value, dict):
         own = [value] if "repo_id" in value and "path" in value else []
@@ -260,10 +258,7 @@ def _hits(value: Any) -> list[dict]:
 
 
 def returned_files(tool: str, arguments: str, result: str, status: str | None) -> set[str]:
-    """The `repo/path` files a tool call returned: read, matched or found.
-
-    Read from the whole result, before it is clipped for the evidence.
-    """
+    """The `repo/path` files a tool call returned: read, matched or found."""
 
     if status == "error" or result.lstrip().startswith("Error"):
         return set()
@@ -288,7 +283,11 @@ def returned_files(tool: str, arguments: str, result: str, status: str | None) -
 
 
 def juena_evidence(rows: list[dict], *, complete: bool) -> dict[str, Any]:
-    """Pick JüNA's tool calls, the files they returned, and its usage from its observations."""
+    """Pick JüNA's tool calls, the files they returned, and its usage from its observations.
+
+    Each result is kept whole, so the judge sees what JüNA saw. A specialist's
+    reply is kept as a `report`, so the judge can tell it from what tools read.
+    """
 
     tools = sorted((row for row in rows if row["type"] == "TOOL"), key=lambda row: row["startTime"])
     evidence, consulted = [], set()
@@ -296,7 +295,8 @@ def juena_evidence(rows: list[dict], *, complete: bool) -> dict[str, Any]:
         arguments, _ = _message(row.get("input") or "")
         result, status = _message(row.get("output") or "")
         consulted |= returned_files(row["name"], arguments, result, status)
-        evidence.append({"tool": row["name"], "input": _clip(arguments), "output": _clip(result)})
+        kind = "report" if row["name"] in REPORT_TOOLS else "output"
+        evidence.append({"tool": row["name"], "input": arguments, kind: result})
     generations = [row for row in rows if row["type"] == "GENERATION"]
     return {
         "juena_traces": sorted({row["traceId"] for row in rows}),
