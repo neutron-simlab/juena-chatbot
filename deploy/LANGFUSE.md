@@ -69,39 +69,49 @@ over the private production network.
 ### Retention (30 days)
 
 Langfuse's own retention setting is an Enterprise feature, so JüNA deletes
-old data itself. Each store has its own rule:
+old data itself. A daily timer runs `sudo ./juena prod langfuse-prune`:
 
-| Store | What it holds | How it is deleted |
-| --- | --- | --- |
-| Traces (ClickHouse) | What the UI and API show | A daily timer runs `prod langfuse-prune` |
-| Raw event files (MinIO, `events/`) | Each upload's full text, several traces per file | A MinIO expiry rule deletes files older than 30 days |
-| ClickHouse's own logs | Its query log holds query text such as UI searches | The query log expires after 30 days; six other system logs are switched off (`clickhouse/system-logs.xml`) |
+| Data | Rule | Gone from the UI and API | Gone from disk |
+| --- | --- | --- | --- |
+| Traces and their scores | Started more than 30 days ago | By the next daily run (≤ 31 days) | By the run after (≤ 32 days) |
+| Scores on a chat or on no trace | Older than 30 days | By the next daily run | By the run after |
+| Raw event files (MinIO `events/`) | Older than 30 days | Not shown | MinIO expiry rule, in the background |
+| File index, accounting rows (ClickHouse; IDs only) | Older than 30 days | Not shown | By the next daily run |
+| ClickHouse's query log | Older than 30 days | Not shown | ClickHouse's own expiry, within hours |
+| ClickHouse's other log tables | Switched off; any left are dropped daily | Not shown | By the next daily run |
 
-- **Rule:** a trace that *started* more than 30 days ago is deleted as a whole,
-  including any later parts. A long chat therefore loses its oldest traces first.
-- **Deletion is asynchronous.** `prune` reports `prune.completed traces=N` once
-  Langfuse has accepted the request; the traces disappear about a minute later.
-  `sudo ./juena prod langfuse-prune --dry-run` counts what is still due.
+Each limit assumes the server and Langfuse are running; add up to 30 minutes
+of timer delay and ClickHouse's 8-minute clean-up of replaced files.
+
+- **A trace that started before the cutoff goes as a whole,** later parts
+  and scores included. A long chat therefore loses its oldest traces first.
+- **Scores on no old trace** (on a chat only, written when a run ends before
+  it has a trace, or on a trace that never arrived) are deleted one by one.
+  Langfuse's worker takes about 2 minutes per score; there are few of them.
+- **Why two runs:** Langfuse's deletes only mark rows as deleted. Their text
+  stays on disk until the parts are rewritten, which may never happen on its
+  own for an old month. Each run therefore first rewrites what the previous
+  run deleted (`APPLY DELETED MASK`), then deletes what is newly due.
 - **Why the expiry rule:** deleting a trace leaves its raw event file, because
-  one file holds several traces. The rule removes these files after 30 days.
+  one file holds several traces. MinIO's expiry runs in the background; its
+  timing on the server has not been measured.
+- **ClickHouse's own logs:** several hold query or error text with no expiry.
+  Langfuse reads only the query log, so it is kept 30 days and every other log
+  table is switched off (`clickhouse/system-logs.xml`). Tables left from an
+  earlier configuration, such as a query log renamed `query_log_<N>`, are
+  dropped by the daily run; no manual step is needed.
+- **Checking:** `sudo ./juena prod langfuse-prune --dry-run` counts the traces
+  and scores due, the tables still to rewrite, and the leftover log tables.
 - **Timer:** `langfuse-up` installs `juena-langfuse-prune.timer` (daily at 03:30,
   catching up after downtime) and sets the expiry rule; `langfuse-down`
   disables the timer. Its output goes to the journal as `juena-langfuse-prune`,
-  and a failure (`ERROR prune.failed`) shows in `sudo ./juena prod errors`.
+  and every failure (`ERROR prune.failed`) shows in `sudo ./juena prod errors`.
 - **The timer runs this checkout's `./juena` as root.** Only administrators
   may be able to write to the checkout and its parent directories.
 - **Backups** of the Langfuse volumes have their own retention: decide it
-  separately, since they keep traces past 30 days.
-- **Installations started before this setting** keep their old log tables:
-  the six switched-off logs, and the earlier query log renamed `query_log_<N>`
-  without an expiry. They hold no traces. List them, then drop each one once
-  (`DROP TABLE system.<name>`):
-
-  ```bash
-  cd deploy/langfuse && sudo docker compose -p juena-langfuse-prod -f production.compose.yml \
-      --env-file /etc/juena/langfuse.env exec clickhouse sh -c \
-      'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -q "SHOW TABLES FROM system LIKE '"'"'%_log%'"'"'"'
-  ```
+  separately, since they keep data past 30 days.
+- **Test:** `tests/test_langfuse_retention_stack.py` runs the daily job against
+  a disposable stack and checks the API and the disk.
 
 ## Development
 
