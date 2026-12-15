@@ -113,7 +113,9 @@ def _juena_vhost(path: Path) -> str:
     blocks = re.split(r"(?m)^server \{", path.read_text(encoding="utf-8"))
     matching = [
         block for block in blocks
-        if "server_name juena.example.org;" in block or "set $backend juena-chatbot;" in block
+        if ("server_name juena.example.org;" in block or "set $backend juena-chatbot;" in block)
+        # Port 8443 serves Langfuse under JüNA's name (test_langfuse_production.py).
+        and "langfuse-web" not in block
     ]
     assert len(matching) == 1, f"expected exactly one JüNA server block in {path.name}"
     return matching[0]
