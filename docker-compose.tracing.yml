@@ -1,4 +1,5 @@
 # Explicit opt-in, added by the launcher only when LANGFUSE_TRACING=true.
+# Production names its own network (juena-tracing-prod); development's default.
 services:
   juena-chatbot:
     networks:
@@ -7,4 +8,4 @@ services:
 networks:
   tracing-network:
     external: true
-    name: juena-tracing
+    name: ${JUENA_TRACING_NETWORK:-juena-tracing}

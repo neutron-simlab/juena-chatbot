@@ -1,0 +1,12 @@
+<!-- Production ClickHouse logs to the console only, so its lines reach the
+     host journal and its retention (deploy/logging/journald.conf), not files
+     in a volume nothing prunes. Warnings and errors only: the default level
+     writes every query. -->
+<clickhouse>
+    <logger>
+        <level>warning</level>
+        <console>1</console>
+        <log remove="remove"/>
+        <errorlog remove="remove"/>
+    </logger>
+</clickhouse>

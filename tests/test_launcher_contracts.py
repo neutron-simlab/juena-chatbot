@@ -544,9 +544,13 @@ def _overlay_tags() -> dict[str, str]:
     import yaml
 
     tags = {}
-    for path in ("deploy/logging/compose.yml", "deploy/shared-proxy/compose.yml"):
+    for path in ("deploy/logging/compose.yml", "deploy/shared-proxy/compose.yml",
+                 "deploy/langfuse/production.compose.yml"):
         for service, settings in yaml.safe_load((ROOT / path).read_text())["services"].items():
             assert settings["logging"]["driver"] == "journald", service
+            # Langfuse's own postgres and redis must not shadow JüNA's.
+            if "langfuse" in path and not service.startswith("langfuse-"):
+                service = f"langfuse-{service}"
             tags[service] = settings["logging"]["options"]["tag"]
     return tags
 
@@ -660,3 +664,147 @@ def test_production_compose_includes_the_journal_overlay(tmp_path: Path, shared:
     assert result.returncode == 0, result.stderr
     assert all("-f docker-compose.yml -f deploy/logging/compose.yml" in line
                for line in commands if " compose -p juena-chatbot " in line)
+
+
+# --- production Langfuse ------------------------------------------------------
+
+
+def _langfuse_launcher(tmp_path: Path, *, root: bool = True) -> dict:
+    """Production launcher (standalone) with stand-ins for docker and id."""
+
+    import shutil
+
+    env = _production_launcher(tmp_path, shared=False)
+    (tmp_path / "deploy/langfuse").mkdir(parents=True)
+    shutil.copy(ROOT / "deploy/langfuse/env.example", tmp_path / "deploy/langfuse/env.example")
+    env["PROD_LANGFUSE_ENV_FILE"] = str(tmp_path / "langfuse.env")
+    (tmp_path / "bin/docker").write_text('''#!/bin/sh
+printf '%s\\n' "$*" >> "$COMMAND_LOG"
+case "$*" in
+  *'config --environment') printf 'ENVIRONMENT=production\\nJUENA_PUBLIC_URL=%s\\n' "${TEST_PUBLIC_URL:-https://juena.example}" ;;
+  'volume ls '*) printf '%b' "${TEST_VOLUMES:-}" ;;
+esac
+''')
+    (tmp_path / "bin/id").write_text(f"#!/bin/sh\necho {0 if root else 1000}\n")
+    (tmp_path / "bin/id").chmod(0o755)
+    return env
+
+
+def _langfuse_run(tmp_path: Path, env: dict, *args: str):
+    result = subprocess.run([str(tmp_path / "juena"), "prod", *args], cwd="/",
+                            env=env, capture_output=True, text=True, check=False)
+    log = tmp_path / "commands"
+    return result, (log.read_text() if log.exists() else "")
+
+
+def _env_values(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text().splitlines()
+                if line and not line.startswith("#"))
+
+
+@pytest.mark.parametrize("command", [["langfuse-setup", "admin@fz-juelich.de"], ["langfuse-up"],
+                                     ["langfuse-down"], ["langfuse-status"]])
+def test_langfuse_commands_are_for_root_only(tmp_path: Path, command: list[str]) -> None:
+    env = _langfuse_launcher(tmp_path, root=False)
+    result, commands = _langfuse_run(tmp_path, env, *command)
+
+    assert result.returncode != 0
+    assert f"sudo ./juena prod {command[0]}" in result.stderr
+    assert commands == ""
+
+
+def test_setup_writes_the_secrets_once_and_shows_only_the_login(tmp_path: Path) -> None:
+    env = _langfuse_launcher(tmp_path)
+    result, _ = _langfuse_run(tmp_path, env, "langfuse-setup", "admin@fz-juelich.de")
+
+    assert result.returncode == 0, result.stderr
+    langfuse = tmp_path / "langfuse.env"
+    assert langfuse.stat().st_mode & 0o777 == 0o600
+    secrets = _env_values(langfuse)
+    assert secrets["LANGFUSE_NEXTAUTH_URL"] == "https://juena.example:8443"
+    assert secrets["LANGFUSE_INIT_USER_EMAIL"] == "admin@fz-juelich.de"
+    app = _env_values(tmp_path / "server.env")
+    assert app["POSTGRES_PASSWORD"] == "test", "the rest of the app's settings stays"
+    assert app["LANGFUSE_BASE_URL"] == "'http://langfuse-web:3000'"
+    assert app["LANGFUSE_PUBLIC_KEY"] == f"'{secrets['LANGFUSE_INIT_PROJECT_PUBLIC_KEY']}'"
+    assert app["LANGFUSE_SECRET_KEY"] == f"'{secrets['LANGFUSE_INIT_PROJECT_SECRET_KEY']}'"
+    assert re.fullmatch(r"'[0-9a-f]{64}'", app["LANGFUSE_PSEUDONYM_KEY"])
+    assert "LANGFUSE_TRACING" not in app, "tracing stays off until the admin turns it on"
+    (backup,) = tmp_path.glob("server.env.before-langfuse.*")
+    assert backup.read_text() == "POSTGRES_PASSWORD=test\nRAG_POSTGRES_PASSWORD=test\n"
+
+    shown = result.stdout + result.stderr
+    assert secrets["LANGFUSE_INIT_USER_PASSWORD"] in shown
+    for name, value in {**secrets, "LANGFUSE_PSEUDONYM_KEY": app["LANGFUSE_PSEUDONYM_KEY"].strip("'")}.items():
+        if name not in ("LANGFUSE_INIT_USER_PASSWORD", "LANGFUSE_INIT_USER_EMAIL",
+                        "LANGFUSE_NEXTAUTH_URL", "LANGFUSE_AUTH_DISABLE_SIGNUP",
+                        "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"):
+            assert value not in shown, name
+
+
+@pytest.mark.parametrize("existing", ["env-file", "volumes"])
+def test_setup_refuses_an_existing_installation(tmp_path: Path, existing: str) -> None:
+    env = _langfuse_launcher(tmp_path)
+    if existing == "env-file":
+        (tmp_path / "langfuse.env").write_text("LANGFUSE_SALT=kept\n")
+    else:
+        env["TEST_VOLUMES"] = "juena-langfuse-prod-postgres\\n"
+    result, _ = _langfuse_run(tmp_path, env, "langfuse-setup", "admin@fz-juelich.de")
+
+    assert result.returncode != 0
+    assert "refusing" in result.stderr
+    assert (tmp_path / "server.env").read_text() == "POSTGRES_PASSWORD=test\nRAG_POSTGRES_PASSWORD=test\n"
+    if existing == "env-file":
+        assert (tmp_path / "langfuse.env").read_text() == "LANGFUSE_SALT=kept\n"
+    else:
+        assert not (tmp_path / "langfuse.env").exists()
+
+
+@pytest.mark.parametrize(("email", "public_url"), [("not-an-email", "https://juena.example"),
+                                                   ("admin@fz-juelich.de", "http://juena.example")])
+def test_setup_needs_an_email_and_https(tmp_path: Path, email: str, public_url: str) -> None:
+    env = _langfuse_launcher(tmp_path)
+    env["TEST_PUBLIC_URL"] = public_url
+    result, _ = _langfuse_run(tmp_path, env, "langfuse-setup", email)
+
+    assert result.returncode != 0
+    assert not (tmp_path / "langfuse.env").exists()
+
+
+def test_langfuse_refuses_development_values(tmp_path: Path) -> None:
+    env = _langfuse_launcher(tmp_path)
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_SECRET=juena-development-only\n")
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-up")
+
+    assert result.returncode != 0
+    assert "development values" in result.stderr
+    assert " up " not in commands
+
+
+def test_langfuse_up_and_down_use_production_and_keep_its_data(tmp_path: Path) -> None:
+    env = _langfuse_launcher(tmp_path)
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
+    project = (f"compose -p juena-langfuse-prod -f deploy/langfuse/production.compose.yml"
+               f" --env-file {tmp_path / 'langfuse.env'}")
+
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-up")
+    assert result.returncode == 0, result.stderr
+    assert "network inspect juena-tracing-prod" in commands.splitlines()
+    assert f"{project} up -d --wait --wait-timeout 600" in commands.splitlines()
+    assert "https://juena.example:8443/" in result.stdout
+
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-down")
+    assert result.returncode == 0, result.stderr
+    assert commands.splitlines()[-1] == f"{project} down"
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
+def test_prod_up_prepares_the_production_tracing_network(tmp_path: Path, shared: bool) -> None:
+    env = _production_launcher(tmp_path, shared=shared)
+    result, commands = _production_run(tmp_path, env, "prod", "up")
+
+    assert result.returncode == 0, result.stderr
+    assert "network inspect juena-tracing-prod" in commands
+    assert "network inspect juena-tracing" not in commands
+    gateway_overlay = any("-f deploy/langfuse/gateway.compose.yml" in line for line in commands)
+    assert gateway_overlay is not shared
