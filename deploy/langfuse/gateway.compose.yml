@@ -1,0 +1,13 @@
+# Applied after production Langfuse setup. Paths are relative to the base Compose file.
+services:
+  gateway:
+    ports:
+      - "${JUENA_HTTPS_BIND:-0.0.0.0}:${LANGFUSE_UI_PORT:-8443}:8443"
+    volumes:
+      - ./deploy/langfuse/gateway:/etc/nginx/juena-langfuse:ro
+      - ./deploy/langfuse/gateway/05-langfuse-cookies.sh:/docker-entrypoint.d/05-langfuse-cookies.sh:ro
+    networks: [chatbot-network, juena-langfuse]
+networks:
+  juena-langfuse:
+    external: true
+    name: juena-tracing-prod

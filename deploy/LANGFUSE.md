@@ -18,25 +18,52 @@ switches, `LANGFUSE_TRACING` and `LANGSMITH_TRACING`. If both are on, every run
 goes to both. LangSmith is an external service that would receive every
 conversation, so production refuses `LANGSMITH_TRACING=true`.
 
-## Linux development server
+## Production server
 
-The server template keeps tracing disabled. Increasing VM memory does not
-automatically enable Langfuse or increase service limits.
-Deploying a tracing stack is separate from fixing login, retrieval or sandbox
-execution; their normal operation does not require it.
+Production uses one named administrator and Langfuse's own email/password login.
+The first boot provisions that account. Public signup is disabled, including for
+invited users. Keep the password in the root-only `/etc/juena/langfuse.env`.
+The `juena-langfuse-prod` Compose project has its own credentials, volumes
+and network.
 
-For an existing approved Langfuse service, set the tracing URL and credentials
-in `/etc/juena/juena.env`, then use `sudo ./juena prod up`. That launcher adds the
-tracing network overlay when `LANGFUSE_TRACING=true`, in both shared and
-standalone gateway modes. It does not install or start Langfuse itself. The
-`langfuse-up` commands below manage the separate local development stack and
-its development credentials; there is no `prod langfuse-up` command.
-With tracing on, production also requires `LANGFUSE_PSEUDONYM_KEY` (at least
-32 characters, `openssl rand -hex 32`); the chatbot refuses to start without
-it. `prod up` sets `JUENA_RELEASE` to the checkout's commit.
+The UI uses `https://<JüNA host>:8443/`. Restrict this port to the intranet
+and verify access from inside and outside that network. Setup opts the gateway
+into serving the UI independently of trace collection. If 8443 is occupied,
+set `LANGFUSE_UI_PORT` to an available port in `/etc/juena/juena.env` before
+setup. The gateway forwards NextAuth cookies to Langfuse and removes them from
+requests to JüNA. See [SHARED-PROXY.md](SHARED-PROXY.md) for the installed edge
+configuration. On a standalone gateway with an encrypted certificate key,
+enable the same password-file directive in `deploy/nginx.conf` and
+`deploy/langfuse/gateway/standalone-server.conf`.
 
-See [SERVER.md](SERVER.md) for capacity and installed configuration, and the
-exposure requirements below before provisioning a server tracing instance.
+```bash
+sudo ./juena prod langfuse-setup <admin-email>
+sudo ./juena prod langfuse-up
+sudo ./juena prod up
+```
+
+Read `LANGFUSE_INIT_USER_PASSWORD` locally as root for the first login. Setup
+backs up the chatbot's environment and installs the project keys. If setup is
+interrupted, rerun it with the original email and URL to finish with the same
+credentials. A completed installation refuses further setup attempts.
+`langfuse-status` shows health and `langfuse-down` preserves data and accounts.
+
+**Before collecting user conversations**, agree the disclosure with the data
+protection officer, verify capacity with representative synthetic runs, and
+verify deletion after 30 days in both ClickHouse and object storage. Pruning
+is pending. Keep `LANGFUSE_TRACING=false` until these checks are complete.
+Once approved, set it to `true` in `/etc/juena/juena.env` and run
+`sudo ./juena prod up`. The chatbot sends traces to `http://langfuse-web:3000`
+over the private production network.
+
+- **Upgrade:** change the web and worker image tags together (one release) and
+  run `langfuse-up`.
+- **Logs:** `sudo ./juena prod journal langfuse-web`, and likewise
+  `langfuse-worker`, `langfuse-clickhouse`, `langfuse-minio`, `langfuse-redis`
+  and `langfuse-postgres`.
+- **Memory limits:** web and worker 1 GB each, ClickHouse 3 GB, Postgres and
+  MinIO 512 MB each, Redis 256 MB. These are starting values: check them
+  against the VM's use before turning tracing on.
 
 ## Development
 

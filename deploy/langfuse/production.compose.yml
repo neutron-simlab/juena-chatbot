@@ -1,0 +1,223 @@
+# =============================================================================
+# Production Langfuse for JueNA's traces -- see deploy/LANGFUSE.md, "Production"
+# =============================================================================
+# Run only through the launcher, which passes /etc/juena/langfuse.env:
+#
+#   sudo ./juena prod langfuse-setup <admin-email>   once: secrets, keys, login
+#   sudo ./juena prod langfuse-up | langfuse-down | langfuse-status
+#
+# What differs from the development stack (docker-compose.yml here), and why:
+#   - Its own project, volumes and network, so no development command (such
+#     as `juena langfuse-reset`) can reach production data.
+#   - Every secret comes from /etc/juena/langfuse.env and is required.
+#   - Images are pinned; web and worker name the same release.
+#   - No port is published. The gateway serves the UI on port 8443 of JüNA's
+#     address, and the chatbot sends traces, over the juena-tracing-prod
+#     network; the datastores are reachable only inside this project.
+#   - Sign-up is off: setup provisions the only admin.
+#   - Every container writes to the host journal and has a memory limit. The
+#     limits are starting values, to be checked against the VM's use.
+# =============================================================================
+
+name: juena-langfuse-prod
+
+x-langfuse-env: &langfuse-env
+  # Web and worker bind to $HOSTNAME, which Docker sets to the container id --
+  # one interface on one network. All interfaces, so the web container answers
+  # on both of its networks and on loopback for its health check.
+  HOSTNAME: 0.0.0.0
+  NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:?run sudo ./juena prod langfuse-setup}
+  NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?run sudo ./juena prod langfuse-setup}
+  SALT: ${LANGFUSE_SALT:?run sudo ./juena prod langfuse-setup}
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:?run sudo ./juena prod langfuse-setup}
+  TELEMETRY_ENABLED: "false"
+  DATABASE_URL: postgresql://langfuse:${LANGFUSE_POSTGRES_PASSWORD:?run sudo ./juena prod langfuse-setup}@postgres:5432/langfuse
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?run sudo ./juena prod langfuse-setup}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:?run sudo ./juena prod langfuse-setup}
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:?run sudo ./juena prod langfuse-setup}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+
+x-langfuse-depends-on: &langfuse-depends-on
+  postgres:
+    condition: service_healthy
+  clickhouse:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  minio:
+    condition: service_healthy
+
+services:
+  langfuse-web:
+    image: langfuse/langfuse:4.98.0
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    environment:
+      <<: *langfuse-env
+      AUTH_DISABLE_SIGNUP: "true"
+      # No newsletter step, so no administrator's browser contacts langfuse.com.
+      LANGFUSE_DISABLE_SIGNUP_ONBOARDING: "true"
+      # First boot only: these create the org, project, API key pair and the
+      # first login. Changing them later rotates nothing.
+      LANGFUSE_INIT_ORG_ID: juena
+      LANGFUSE_INIT_ORG_NAME: JueNA
+      LANGFUSE_INIT_PROJECT_ID: juena-production
+      LANGFUSE_INIT_PROJECT_NAME: juena-production
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:?run sudo ./juena prod langfuse-setup}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:?run sudo ./juena prod langfuse-setup}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:?run sudo ./juena prod langfuse-setup}
+      LANGFUSE_INIT_USER_NAME: JueNA administrator
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:?run sudo ./juena prod langfuse-setup}
+    networks:
+      default:
+      tracing:
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/public/health?failIfDatabaseUnavailable=true"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+    mem_limit: 1g
+    logging:
+      driver: journald
+      options:
+        tag: juena-langfuse-web
+
+  # Turns what the web container accepts into rows in ClickHouse.
+  langfuse-worker:
+    image: langfuse/langfuse-worker:4.98.0
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    environment:
+      <<: *langfuse-env
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3030/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+    mem_limit: 1g
+    logging:
+      driver: journald
+      options:
+        tag: juena-langfuse-worker
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12.11.4
+    restart: unless-stopped
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?run sudo ./juena prod langfuse-setup}
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      # Logs go to the console, hence the journal and its retention, instead
+      # of files in a volume nothing prunes.
+      - ./clickhouse/logging.xml:/etc/clickhouse-server/config.d/juena-logging.xml:ro
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 1s
+    # ClickHouse sizes its own memory use from this limit.
+    mem_limit: 3g
+    logging:
+      driver: journald
+      options:
+        tag: juena-langfuse-clickhouse
+
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:f6ecf956e424c4c2e1fc441a1066a49bf6fc941712572799185bc9670a595990
+    restart: unless-stopped
+    entrypoint: sh
+    # Creates the 'langfuse' bucket before starting the server.
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD:?run sudo ./juena prod langfuse-setup}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 1s
+      timeout: 5s
+      retries: 5
+      start_period: 1s
+    mem_limit: 512m
+    logging:
+      driver: journald
+      options:
+        tag: juena-langfuse-minio
+
+  redis:
+    image: redis:7.4.11
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${LANGFUSE_REDIS_PASSWORD:?run sudo ./juena prod langfuse-setup}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      # Authenticated, and only PONG counts: an unauthenticated `ping` answers
+      # "NOAUTH Authentication required" and still exits 0.
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -qx PONG"]
+      interval: 3s
+      timeout: 10s
+      retries: 10
+    mem_limit: 256m
+    logging:
+      driver: journald
+      options:
+        tag: juena-langfuse-redis
+
+  postgres:
+    image: postgres:17.11
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:?run sudo ./juena prod langfuse-setup}
+      POSTGRES_DB: langfuse
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+    logging:
+      driver: journald
+      options:
+        tag: juena-langfuse-postgres
+
+volumes:
+  postgres-data:
+    name: juena-langfuse-prod-postgres
+  clickhouse-data:
+    name: juena-langfuse-prod-clickhouse
+  minio-data:
+    name: juena-langfuse-prod-minio
+  redis-data:
+    name: juena-langfuse-prod-redis
+
+networks:
+  # Joined by the chatbot (when LANGFUSE_TRACING=true) to send traces, and by
+  # the gateway to serve the UI on port 8443. External, so no project's `down` removes it.
+  tracing:
+    external: true
+    name: juena-tracing-prod
