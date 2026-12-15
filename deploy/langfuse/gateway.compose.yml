@@ -1,13 +1,13 @@
-# Production, standalone gateway: serve Langfuse on port 8443 of JüNA's
-# address, reaching its web container over the network the two share
-# (deploy/LANGFUSE.md). The shared gateway gets the same from
-# deploy/shared-proxy/compose.juena.yml.
+# Applied after production Langfuse setup. Paths are relative to the base Compose file.
 services:
   gateway:
     ports:
-      - "${JUENA_HTTPS_BIND:-0.0.0.0}:8443:8443"
-    networks: [chatbot-network, langfuse]
+      - "${JUENA_HTTPS_BIND:-0.0.0.0}:${LANGFUSE_UI_PORT:-8443}:8443"
+    volumes:
+      - ./deploy/langfuse/gateway:/etc/nginx/juena-langfuse:ro
+      - ./deploy/langfuse/gateway/05-langfuse-cookies.sh:/docker-entrypoint.d/05-langfuse-cookies.sh:ro
+    networks: [chatbot-network, juena-langfuse]
 networks:
-  langfuse:
+  juena-langfuse:
     external: true
     name: juena-tracing-prod

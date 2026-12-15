@@ -147,14 +147,27 @@ writes to the host journal, eLabFTW's lines included: agree this with
 eLabFTW's owner, and read [SERVER.md](SERVER.md#logs-and-access) first. The
 logging change takes effect when the edge container is recreated.
 
-JüNA's production Langfuse ([LANGFUSE.md](LANGFUSE.md#production-server))
-needs two more changes in the installed files. Copy the second `server` block
-for port 8443 from `nginx.with-juena.conf` into the installed one. Copy the
-`ports` and `networks` lines from `compose.juena.yml` into the installed one.
-The edge then also listens on 8443 and joins the `juena-tracing-prod` network;
-eLabFTW's server is unchanged. JüNA's `prod up` creates that network: on a
-host without it, run `docker network create juena-tracing-prod` before the
-edge's next start.
+### Optional production Langfuse gateway
+
+Install the extra overlay and gateway files beside the installed edge configuration:
+
+```bash
+sudo install -m 0644 deploy/shared-proxy/compose.langfuse.yml /etc/juena-edge/
+sudo install -d -m 0755 /etc/juena-edge/langfuse-gateway
+sudo install -m 0644 deploy/langfuse/gateway/{cookies.js,juena-cookie.conf,shared-server.conf} /etc/juena-edge/langfuse-gateway/
+sudo install -m 0755 deploy/langfuse/gateway/05-langfuse-cookies.sh /etc/juena-edge/langfuse-gateway/
+```
+
+In the installed `langfuse-gateway/shared-server.conf`, match the hostname,
+certificate, key and passphrase settings to the installed JüNA virtual host.
+Copy both `/etc/nginx/juena-langfuse/` include lines from the current
+`nginx.with-juena.conf` template into the same contexts in the installed
+configuration. One selects cookies in JüNA's server. The other loads the
+Langfuse HTTPS server at HTTP scope. An existing eLabFTW virtual host needs
+no edits. The launcher includes `compose.langfuse.yml` alongside the full
+JüNA overlay after Langfuse setup. Use those same three files for manual
+gateway restarts and checks, with the configured `LANGFUSE_UI_PORT` if it
+differs from 8443.
 
 ## Proxy selection
 

@@ -577,8 +577,7 @@ configure_production_compose() {
     if [ "$PROD_PROXY_MODE" = shared ]; then
         COMPOSE_PROD+=(-f docker-compose.shared.yml)
     else
-        # The gateway serves Langfuse on port 8443 (deploy/langfuse/gateway.compose.yml).
-        COMPOSE_PROD+=(-f deploy/langfuse/gateway.compose.yml --profile server)
+        COMPOSE_PROD+=(--profile server)
     fi
     # docker-compose.tracing.yml's network; production's own, never development's.
     export JUENA_TRACING_NETWORK="$PROD_TRACING_NETWORK"
@@ -586,6 +585,12 @@ configure_production_compose() {
     # Ask Compose to parse quoting and precedence without sourcing shell code.
     PROD_SETTINGS="$("${COMPOSE_PROD[@]}" config --environment)" \
         || die "invalid production Compose configuration"
+    if [ -f "$PROD_LANGFUSE_ENV_FILE" ]; then
+        configure_langfuse_port
+        if [ "$PROD_PROXY_MODE" = standalone ]; then
+            COMPOSE_PROD+=(-f deploy/langfuse/gateway.compose.yml)
+        fi
+    fi
     if [ "$(production_setting OPENSANDBOX_DOMAIN)" = "172.30.94.1:8091" ]; then
         COMPOSE_PROD+=(-f deploy/opensandbox/compose.yml)
     fi
@@ -601,13 +606,31 @@ production_setting() {
     printf '%s\n' "${value:-${2:-}}"
 }
 
+configure_langfuse_port() {
+    local app_port=443
+    if [ "$PROD_PROXY_MODE" = standalone ]; then app_port="$(production_setting JUENA_HTTPS_PORT 443)"; fi
+    LANGFUSE_UI_PORT="$(production_setting LANGFUSE_UI_PORT 8443)"
+    [[ "$LANGFUSE_UI_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( LANGFUSE_UI_PORT <= 65535 )) \
+        || die "LANGFUSE_UI_PORT must be a port from 1 to 65535"
+    [ "$LANGFUSE_UI_PORT" != "$app_port" ] || die "choose a LANGFUSE_UI_PORT different from JüNA's HTTPS port"
+    export LANGFUSE_UI_PORT
+}
+
 configure_shared_gateway() {
-    local name identifier previous
+    local name identifier previous include
     for name in compose.yml compose.juena.yml nginx.with-juena.conf; do
         [ -r "$PROD_EDGE_DIR/$name" ] || die "missing shared gateway configuration: $PROD_EDGE_DIR/$name"
     done
     COMPOSE_EDGE=(docker compose -p juena-edge -f "$PROD_EDGE_DIR/compose.yml")
     COMPOSE_EDGE_FULL=("${COMPOSE_EDGE[@]}" -f "$PROD_EDGE_DIR/compose.juena.yml")
+    if [ -f "$PROD_LANGFUSE_ENV_FILE" ]; then
+        [ -r "$PROD_EDGE_DIR/compose.langfuse.yml" ] || die "install the Langfuse gateway overlay (deploy/SHARED-PROXY.md)"
+        for include in shared-server juena-cookie; do
+            grep -Eq "^[[:space:]]*include[[:space:]]+/etc/nginx/juena-langfuse/$include\\*\\.conf;" "$PROD_EDGE_DIR/nginx.with-juena.conf" \
+                || die "install the $include include in the shared gateway (deploy/SHARED-PROXY.md)"
+        done
+        COMPOSE_EDGE_FULL+=(-f "$PROD_EDGE_DIR/compose.langfuse.yml")
+    fi
     identifier="$("${COMPOSE_EDGE[@]}" ps -q edge)"
     [ -n "$identifier" ] || die "the shared gateway is not running; check the independent juena-edge project first"
     previous="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$identifier")"
@@ -618,6 +641,9 @@ configure_shared_gateway() {
             COMPOSE_EDGE_PREVIOUS+=(-f "$PROD_EDGE_DIR/compose.metadata.yml") ;;
         "$PROD_EDGE_DIR/compose.yml,$PROD_EDGE_DIR/compose.juena.yml")
             COMPOSE_EDGE_PREVIOUS+=(-f "$PROD_EDGE_DIR/compose.juena.yml") ;;
+        "$PROD_EDGE_DIR/compose.yml,$PROD_EDGE_DIR/compose.juena.yml,$PROD_EDGE_DIR/compose.langfuse.yml")
+            COMPOSE_EDGE_PREVIOUS+=(-f "$PROD_EDGE_DIR/compose.juena.yml" -f "$PROD_EDGE_DIR/compose.langfuse.yml")
+            PREVIOUS_LANGFUSE_PORT="$(docker inspect --format '{{(index (index .HostConfig.PortBindings "8443/tcp") 0).HostPort}}' "$identifier")" ;;
         *) die "unrecognized running gateway configuration; leaving it unchanged: $previous" ;;
     esac
 }
@@ -642,7 +668,7 @@ activate_shared_gateway() {
         done
     fi
     echo "Gateway activation failed; restoring its previous Compose configuration." >&2
-    "${COMPOSE_EDGE_PREVIOUS[@]}" up -d --no-deps --pull never edge \
+    LANGFUSE_UI_PORT="${PREVIOUS_LANGFUSE_PORT:-${LANGFUSE_UI_PORT:-8443}}" "${COMPOSE_EDGE_PREVIOUS[@]}" up -d --no-deps --pull never edge \
         || die "gateway restoration failed; inspect the juena-edge project immediately"
     return 1
 }
@@ -816,8 +842,9 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
         esac
         configure_shared_gateway
     fi
-    # The gateway (and the chatbot, when tracing) joins it, Langfuse or not.
-    ensure_tracing_network "$PROD_TRACING_NETWORK"
+    if [ -f "$PROD_LANGFUSE_ENV_FILE" ] || [ "$(production_setting LANGFUSE_TRACING false)" = true ]; then
+        ensure_tracing_network "$PROD_TRACING_NETWORK"
+    fi
     source "$REPO_ROOT/deploy/sandbox-production.sh"
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
         production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
@@ -873,112 +900,17 @@ require_langfuse_production() {
     require_root "$1"
     [ -r "$PROD_LANGFUSE_ENV_FILE" ] \
         || die "$PROD_LANGFUSE_ENV_FILE is missing; run 'sudo ./juena prod langfuse-setup <admin-email>' first"
-    # A copied development file would run production on publicly known secrets.
-    python3 - "$PROD_LANGFUSE_ENV_FILE" "$REPO_ROOT/$LANGFUSE_DIR/env.example" <<'PY' \
-        || die "$PROD_LANGFUSE_ENV_FILE holds development values; run langfuse-setup on a new installation"
-import sys
-
-def values(path):
-    found = {}
-    for line in open(path, encoding="utf-8"):
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            found[key.strip()] = value.strip().strip("'\"")
-    return found
-
-development = {v for v in values(sys.argv[2]).values() if len(v) >= 8}
-copied = sorted(k for k, v in values(sys.argv[1]).items() if v in development)
-if copied:
-    print("development values in: " + ", ".join(copied), file=sys.stderr)
-    sys.exit(1)
-PY
+    python3 "$REPO_ROOT/$LANGFUSE_DIR/setup.py" check "$PROD_LANGFUSE_ENV_FILE"
 }
 
-cmd_prod_langfuse_setup() { ## Create production Langfuse's secrets, keys and first login (once)
+cmd_prod_langfuse_setup() { ## Provision the single production Langfuse admin
     require_root langfuse-setup
     [ "$#" -eq 1 ] || die "usage: sudo ./juena prod langfuse-setup <admin-email>"
-    local email="$1" volumes public_url langfuse_url
-    [[ "$email" =~ ^[^[:space:],\'\"@]+@[^[:space:],\'\"@]+\.[^[:space:],\'\"@]+$ ]] \
-        || die "give the administrator's IFFLogin email address"
-    # Langfuse keeps the accounts and keys of its first start; a second setup
-    # would only write secrets that no longer match them.
-    [ ! -e "$PROD_LANGFUSE_ENV_FILE" ] \
-        || die "refusing: $PROD_LANGFUSE_ENV_FILE exists, so production Langfuse is set up"
-    volumes="$(docker volume ls -q --filter name=juena-langfuse-prod-)"
-    [ -z "$volumes" ] \
-        || die "refusing: production Langfuse volumes exist without $PROD_LANGFUSE_ENV_FILE: $(echo $volumes)"
     configure_production_compose
-    public_url="$(production_setting JUENA_PUBLIC_URL)"
-    case "$public_url" in https://*) ;; *) die "langfuse-setup requires an HTTPS JUENA_PUBLIC_URL" ;; esac
-    # The gateway serves Langfuse on port 8443 of JüNA's host.
-    langfuse_url="https://$(printf '%s' "${public_url#https://}" | cut -d/ -f1 | cut -d: -f1):8443"
-    [ -w "$PROD_ENV_FILE" ] || die "cannot update $PROD_ENV_FILE"
-    (
-        umask 077
-        local langfuse_env app_env backup
-        langfuse_env="$(mktemp "$PROD_LANGFUSE_ENV_FILE.setup.XXXXXX")"
-        app_env="$(mktemp "$PROD_ENV_FILE.langfuse.XXXXXX")"
-        trap 'rm -f "$langfuse_env" "$app_env"' EXIT
-        python3 - "$PROD_ENV_FILE" "$app_env" "$langfuse_env" "$email" "$langfuse_url" \
-            "$(production_setting LANGFUSE_PSEUDONYM_KEY)" <<'PY'
-import re
-import secrets
-import sys
-import uuid
-from pathlib import Path
-
-source, app_target, langfuse_target = map(Path, sys.argv[1:4])
-email, langfuse_url, pseudonym_key = sys.argv[4:7]
-public_key, secret_key = f"pk-lf-{uuid.uuid4()}", f"sk-lf-{uuid.uuid4()}"
-password = secrets.token_urlsafe(18)
-langfuse_target.write_text(f"""\
-# Production Langfuse, written by 'juena prod langfuse-setup'. Root only.
-# Langfuse keeps what its first start created: changing a value here later
-# rotates nothing (deploy/LANGFUSE.md, "Production").
-LANGFUSE_NEXTAUTH_URL={langfuse_url}
-LANGFUSE_NEXTAUTH_SECRET={secrets.token_urlsafe(32)}
-LANGFUSE_SALT={secrets.token_urlsafe(32)}
-LANGFUSE_ENCRYPTION_KEY={secrets.token_hex(32)}
-LANGFUSE_POSTGRES_PASSWORD={secrets.token_hex(24)}
-LANGFUSE_CLICKHOUSE_PASSWORD={secrets.token_hex(24)}
-LANGFUSE_REDIS_PASSWORD={secrets.token_hex(24)}
-LANGFUSE_MINIO_PASSWORD={secrets.token_hex(24)}
-LANGFUSE_INIT_PROJECT_PUBLIC_KEY={public_key}
-LANGFUSE_INIT_PROJECT_SECRET_KEY={secret_key}
-LANGFUSE_INIT_USER_EMAIL={email}
-LANGFUSE_INIT_USER_PASSWORD={password}
-LANGFUSE_AUTH_DISABLE_SIGNUP=true
-""")
-if len(pseudonym_key) < 32:
-    pseudonym_key = secrets.token_hex(32)
-settings = {
-    "LANGFUSE_BASE_URL": "http://langfuse-web:3000",
-    "LANGFUSE_PUBLIC_KEY": public_key,
-    "LANGFUSE_SECRET_KEY": secret_key,
-    "LANGFUSE_PSEUDONYM_KEY": pseudonym_key,
-}
-kept = [line for line in source.read_text().splitlines(keepends=True)
-        if not ((m := re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", line)) and m[1] in settings)]
-text = "".join(kept).rstrip("\n")
-app_target.write_text(text + "\n" + "".join(f"{k}='{v}'\n" for k, v in settings.items()))
-PY
-        # Both files must be valid before either replaces anything.
-        PROD_ENV_FILE="$app_env" PROD_PROXY_MODE="$PROD_PROXY_MODE" PROD_EDGE_DIR="$PROD_EDGE_DIR" \
-            "$REPO_ROOT/juena" prod config
-        docker compose -p juena-langfuse-prod -f "$LANGFUSE_DIR/production.compose.yml" \
-            --env-file "$langfuse_env" config --quiet
-        backup="$(mktemp "$PROD_ENV_FILE.before-langfuse.XXXXXX")"
-        cp "$PROD_ENV_FILE" "$backup"
-        chmod 0600 "$backup" "$app_env" "$langfuse_env"
-        mv "$langfuse_env" "$PROD_LANGFUSE_ENV_FILE"
-        mv "$app_env" "$PROD_ENV_FILE"
-        echo "Wrote $PROD_LANGFUSE_ENV_FILE; updated $PROD_ENV_FILE (previous copy: $backup)."
-    )
-    echo "Langfuse login for $langfuse_url/ -- shown once, also in $PROD_LANGFUSE_ENV_FILE:"
-    echo "  email     $email"
-    echo "  password  $(sed -n 's/^LANGFUSE_INIT_USER_PASSWORD=//p' "$PROD_LANGFUSE_ENV_FILE")"
-    echo "LANGFUSE_TRACING stays as it was. Next: sudo ./juena prod langfuse-up, then prod up."
+    configure_langfuse_port
+    [ "$(production_setting LANGFUSE_TRACING false)" = false ] || die "turn off production tracing before changing its destination"
+    python3 "$REPO_ROOT/$LANGFUSE_DIR/setup.py" setup \
+        "$PROD_ENV_FILE" "$PROD_LANGFUSE_ENV_FILE" "$1" "$(production_setting JUENA_PUBLIC_URL)" "$LANGFUSE_UI_PORT"
 }
 
 cmd_prod_langfuse_up() { ## Start production Langfuse (UI on port 8443 of JüNA's address)

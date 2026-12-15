@@ -12,14 +12,3 @@ services:
         target: /etc/nginx/tls/juena
         read_only: true
         bind: {create_host_path: false}
-    # JüNA's production Langfuse, on port 8443 of JüNA's address, for JüNA's
-    # administrators only (deploy/LANGFUSE.md). Its web container is on the
-    # network below; eLabFTW is not. JüNA's 'prod up' creates the network; on
-    # a host without it, create it first: docker network create juena-tracing-prod
-    ports:
-      - "8443:8443"
-    networks: [edge, juena-langfuse]
-networks:
-  juena-langfuse:
-    external: true
-    name: juena-tracing-prod

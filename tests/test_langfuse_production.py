@@ -50,12 +50,9 @@ def test_every_secret_is_required_and_setup_writes_each_one() -> None:
 
     required = set()
     for name, modifier in references:
-        if name == "LANGFUSE_AUTH_DISABLE_SIGNUP":
-            assert modifier == ":-true", "sign-up must default to off"
-        else:
-            assert modifier.startswith(":?"), f"{name} must be required"
-            required.add(name)
-    written = set(re.findall(r"(?m)^(LANGFUSE_[A-Z0-9_]+)=", (ROOT / "juena").read_text(encoding="utf-8")))
+        assert modifier.startswith(":?"), f"{name} must be required"
+        required.add(name)
+    written = set(re.findall(r'"(LANGFUSE_[A-Z0-9_]+)":', (PRODUCTION.parent / "setup.py").read_text()))
     assert required <= written, required - written
 
 
@@ -73,7 +70,7 @@ def test_images_are_pinned_and_web_and_worker_name_one_release() -> None:
 def test_sign_up_and_telemetry_are_off() -> None:
     web = _services()["langfuse-web"]["environment"]
 
-    assert web["AUTH_DISABLE_SIGNUP"] == "${LANGFUSE_AUTH_DISABLE_SIGNUP:-true}"
+    assert web["AUTH_DISABLE_SIGNUP"] == "true"
     assert web["LANGFUSE_DISABLE_SIGNUP_ONBOARDING"] == "true"
     for name in ("langfuse-web", "langfuse-worker"):
         assert _services()[name]["environment"]["TELEMETRY_ENABLED"] == "false", name
@@ -104,7 +101,12 @@ def test_clickhouse_logs_to_the_console_only() -> None:
 
 
 def _server_blocks(config: str) -> list[str]:
-    return re.split(r"(?m)^server \{", (ROOT / config).read_text(encoding="utf-8"))[1:]
+    text = (ROOT / config).read_text()
+    mode = "standalone" if config == "deploy/nginx.conf" else "shared"
+    assert f"include /etc/nginx/juena-langfuse/{mode}-server*.conf;" in text
+    text += (PRODUCTION.parent / "gateway" / f"{mode}-server.conf").read_text()
+    return re.split(r"(?m)^server \{", text)[1:]
+
 
 
 @pytest.mark.parametrize("config", GATEWAYS)
@@ -136,11 +138,46 @@ def test_port_8443_uses_juenas_certificate_exactly_as_juena_does(config: str) ->
 
 def test_both_gateways_publish_port_8443_on_the_tracing_network() -> None:
     standalone = _compose(ROOT / "deploy/langfuse/gateway.compose.yml")
-    shared = _compose(ROOT / "deploy/shared-proxy/compose.juena.yml")
+    shared = _compose(ROOT / "deploy/shared-proxy/compose.langfuse.yml")
 
-    assert standalone["services"]["gateway"]["ports"] == ["${JUENA_HTTPS_BIND:-0.0.0.0}:8443:8443"]
-    assert shared["services"]["edge"]["ports"] == ["8443:8443"]
+    assert standalone["services"]["gateway"]["ports"] == ["${JUENA_HTTPS_BIND:-0.0.0.0}:${LANGFUSE_UI_PORT:-8443}:8443"]
+    assert shared["services"]["edge"]["ports"] == ["${LANGFUSE_UI_PORT:-8443}:8443"]
     for overlay, service in ((standalone, "gateway"), (shared, "edge")):
         (network,) = [name for name in overlay["services"][service]["networks"]
                       if overlay["networks"].get(name, {}).get("external")]
         assert overlay["networks"][network]["name"] == "juena-tracing-prod"
+
+
+def test_gateway_separates_password_session_and_chat_cookies(tmp_path):
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the gateway JavaScript")
+    module = tmp_path / "cookies.mjs"
+    shutil.copyfile(PRODUCTION.parent / "gateway/cookies.js", module)
+    script = """
+        const {default: cookies} = await import(process.argv[1]);
+        const request = {rawHeadersIn: [
+            ["Cookie", "juena_session=a; __Secure-next-auth.session-token.0=b="],
+            ["cookie", "__Host-next-auth.csrf-token=c; __Host-juena_login=d; __Secure-next-auth.session-token.1=e"],
+        ]};
+        console.log(JSON.stringify([cookies.juena(request), cookies.langfuse(request)]));
+    """
+    output = subprocess.check_output([node, "--input-type=module", "-e", script, module.as_uri()], text=True)
+    assert json.loads(output) == ["juena_session=a; __Host-juena_login=d",
+                                  "__Secure-next-auth.session-token.0=b=; __Host-next-auth.csrf-token=c; __Secure-next-auth.session-token.1=e"]
+    for config in GATEWAYS:
+        blocks = _server_blocks(config)
+        assert any("juena-cookie*.conf" in block and ":9501" in block for block in blocks)
+        assert any("proxy_set_header Cookie $langfuse_cookies;" in block and "langfuse-web" in block for block in blocks)
+    assert "proxy_set_header Cookie $juena_cookies;" in (PRODUCTION.parent / "gateway/juena-cookie.conf").read_text()
+
+
+def test_shared_langfuse_listener_rejects_other_tls_names():
+    blocks = _server_blocks("deploy/shared-proxy/nginx.with-juena.conf")
+    [default] = [block for block in blocks if "listen 8443 ssl default_server;" in block]
+    assert "listen [::]:8443 ssl default_server;" in default
+    assert "ssl_reject_handshake on;" in default

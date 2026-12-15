@@ -14,7 +14,7 @@
 #   - No port is published. The gateway serves the UI on port 8443 of JüNA's
 #     address, and the chatbot sends traces, over the juena-tracing-prod
 #     network; the datastores are reachable only inside this project.
-#   - Sign-up is off: accounts come from setup (and see LANGFUSE.md to add one).
+#   - Sign-up is off: setup provisions the only admin.
 #   - Every container writes to the host journal and has a memory limit. The
 #     limits are starting values, to be checked against the VM's use.
 # =============================================================================
@@ -65,7 +65,7 @@ services:
     depends_on: *langfuse-depends-on
     environment:
       <<: *langfuse-env
-      AUTH_DISABLE_SIGNUP: ${LANGFUSE_AUTH_DISABLE_SIGNUP:-true}
+      AUTH_DISABLE_SIGNUP: "true"
       # No newsletter step, so no administrator's browser contacts langfuse.com.
       LANGFUSE_DISABLE_SIGNUP_ONBOARDING: "true"
       # First boot only: these create the org, project, API key pair and the

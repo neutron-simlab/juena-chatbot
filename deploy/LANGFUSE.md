@@ -20,35 +20,42 @@ conversation, so production refuses `LANGSMITH_TRACING=true`.
 
 ## Production server
 
-Production Langfuse is its own Compose project,
-`deploy/langfuse/production.compose.yml` (`juena-langfuse-prod`). It has its
-own volumes and network, and generated secrets in `/etc/juena/langfuse.env`
-(root only); no development command can reach it. Admins open it at
-`https://<JüNA host>:8443/`: the gateway adds HTTPS there with JüNA's
-certificate, and Langfuse's own login protects it. Sign-up is off. Port 8443
-must be reachable from the intranet.
+Production uses one named administrator and Langfuse's own email/password login.
+The first boot provisions that account. Public signup is disabled, including for
+invited users. Keep the password in the root-only `/etc/juena/langfuse.env`.
+The `juena-langfuse-prod` Compose project has its own credentials, volumes
+and network.
+
+The UI uses `https://<JüNA host>:8443/`. Restrict this port to the intranet
+and verify access from inside and outside that network. Setup opts the gateway
+into serving the UI independently of trace collection. If 8443 is occupied,
+set `LANGFUSE_UI_PORT` to an available port in `/etc/juena/juena.env` before
+setup. The gateway forwards NextAuth cookies to Langfuse and removes them from
+requests to JüNA. See [SHARED-PROXY.md](SHARED-PROXY.md) for the installed edge
+configuration. On a standalone gateway with an encrypted certificate key,
+enable the same password-file directive in `deploy/nginx.conf` and
+`deploy/langfuse/gateway/standalone-server.conf`.
 
 ```bash
-sudo ./juena prod langfuse-setup <admin-email>   # once; prints the login
-sudo ./juena prod langfuse-up                    # also: langfuse-status, langfuse-down
-sudo ./juena prod up                             # the gateway then serves port 8443
+sudo ./juena prod langfuse-setup <admin-email>
+sudo ./juena prod langfuse-up
+sudo ./juena prod up
 ```
 
-Setup writes `LANGFUSE_BASE_URL`, the project's key pair and
-`LANGFUSE_PSEUDONYM_KEY` into `/etc/juena/juena.env`, keeping the previous copy
-next to it. It leaves `LANGFUSE_TRACING` as it is: to send traces, set it to
-`true` there and run `sudo ./juena prod up`. The chatbot reaches Langfuse at
-`http://langfuse-web:3000` over the `juena-tracing-prod` network, not through
-the gateway. `prod up` sets `JUENA_RELEASE` to the checkout's commit.
+Read `LANGFUSE_INIT_USER_PASSWORD` locally as root for the first login. Setup
+backs up the chatbot's environment and installs the project keys. If setup is
+interrupted, rerun it with the original email and URL to finish with the same
+credentials. A completed installation refuses further setup attempts.
+`langfuse-status` shows health and `langfuse-down` preserves data and accounts.
 
-- **Setup runs once.** It refuses if `/etc/juena/langfuse.env` or the
-  production volumes exist: Langfuse keeps the accounts and keys of its first
-  start, so new values would rotate nothing.
-- **There is no reset command.** `langfuse-down` keeps the data.
-- **Another admin:** set `LANGFUSE_AUTH_DISABLE_SIGNUP=false` in
-  `/etc/juena/langfuse.env` and run `langfuse-up`. Invite them in Langfuse
-  (organization settings, members). Once they have signed up, set it back to
-  `true` and run `langfuse-up` again.
+**Before collecting user conversations**, agree the disclosure with the data
+protection officer, verify capacity with representative synthetic runs, and
+verify deletion after 30 days in both ClickHouse and object storage. Pruning
+is pending. Keep `LANGFUSE_TRACING=false` until these checks are complete.
+Once approved, set it to `true` in `/etc/juena/juena.env` and run
+`sudo ./juena prod up`. The chatbot sends traces to `http://langfuse-web:3000`
+over the private production network.
+
 - **Upgrade:** change the web and worker image tags together (one release) and
   run `langfuse-up`.
 - **Logs:** `sudo ./juena prod journal langfuse-web`, and likewise
@@ -57,7 +64,6 @@ the gateway. `prod up` sets `JUENA_RELEASE` to the checkout's commit.
 - **Memory limits:** web and worker 1 GB each, ClickHouse 3 GB, Postgres and
   MinIO 512 MB each, Redis 256 MB. These are starting values: check them
   against the VM's use before turning tracing on.
-- **Retention:** nothing prunes old traces yet.
 
 ## Development
 

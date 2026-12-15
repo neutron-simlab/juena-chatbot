@@ -1,0 +1,13 @@
+# Applied after production Langfuse setup. Paths are relative to the base Compose file.
+services:
+  edge:
+    ports:
+      - "${LANGFUSE_UI_PORT:-8443}:8443"
+    volumes:
+      - ./langfuse-gateway:/etc/nginx/juena-langfuse:ro
+      - ./langfuse-gateway/05-langfuse-cookies.sh:/docker-entrypoint.d/05-langfuse-cookies.sh:ro
+    networks: [edge, juena-langfuse]
+networks:
+  juena-langfuse:
+    external: true
+    name: juena-tracing-prod
