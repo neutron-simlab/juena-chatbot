@@ -68,7 +68,7 @@ build-backend = "hatchling.build"
 
 # Immutable revisions; publish new core commits before remote builds.
 [tool.uv.sources]
-juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "7d04db0cac98c1ac0a426b24291a267bffd17e61" }
+juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "4e8e9c3f3df372caf161176a6f4fbd21d29eca28" }
 # PyPI's Linux torch wheels bundle CUDA (several GB); the server runs on CPU.
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
