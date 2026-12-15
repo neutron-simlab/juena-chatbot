@@ -29,7 +29,6 @@ import os
 import re
 import secrets
 import threading
-from collections import OrderedDict
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
@@ -63,10 +62,10 @@ logger = get_logger(__name__)
 
 _client: Langfuse | None = None
 _pseudonym_key: bytes | None = None
-#: Raw user id -> pseudonym, for the users whose runs may still be exported.
-_known_users: OrderedDict[str, str] = OrderedDict()
-_known_users_lock = threading.Lock()
-_KNOWN_USERS_MAX = 4096
+#: Raw user id -> pseudonym of every user who has run something in this
+#: process. Never evicted, so a long research job's owner is still replaced
+#: when its spans are exported; it grows only with the number of accounts.
+_known_users: dict[str, str] = {}
 
 #: How often at most an export failure is logged.
 EXPORT_FAILURE_LOG_SECONDS = 60.0
@@ -78,12 +77,18 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 #: does not know: Tavily, Context7, and Blablador (Helmholtz Codebase, i.e.
 #: GitLab, personal access tokens, with or without an instance prefix).
 _PROVIDER_KEY = re.compile(r"\b(tvly|ctx7sk|glpat)-[A-Za-z0-9_.-]{8,}")
-#: A JSON field whose string value is a credential, as the journal's redaction
+#: A field whose text value is a credential, as the journal's redaction
 #: decides it for ``key=value`` text. Ids are left alone.
 _SECRET_FIELD = re.compile(
     r"token|secret|passw(?:or)?d|api[_-]?key|apikey|session|cookie|authorization",
     re.IGNORECASE,
 )
+#: SAML binding parameters, which the journal's redaction also masks by name.
+#: ``Signature`` only as SAML writes it: a lowercase ``signature`` is a
+#: function's signature in a repository answer.
+_SAML_FIELDS = frozenset({"samlrequest", "samlresponse", "relaystate", "sigalg"})
+#: Attributes the SDK names after a metadata field: ``<prefix>.<field>``.
+_METADATA_PREFIXES = (f"{A.OBSERVATION_METADATA}.", f"{A.TRACE_METADATA}.")
 #: An inline image, as a pasted message or a model's multimodal input holds it.
 _DATA_URI = re.compile(r"data:[A-Za-z0-9.+/-]+;base64,[A-Za-z0-9+/=]+")
 #: A long base64 run outside a data URI or an image block.
@@ -93,6 +98,9 @@ _BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{256,}={0,2}")
 _IMAGE_BLOCKS = frozenset({"image", "image_url", "input_image", "media", "base64"})
 _IMAGE_FIELDS = ("base64", "data")
 IMAGE_REMOVED = "[image removed]"
+REDACTED = "[REDACTED]"
+#: What JSON allows around a value.
+_JSON_WHITESPACE = " \t\n\r"
 #: Resource attributes sent along: what produced the spans, nothing about the host.
 _RESOURCE_KEYS = frozenset({
     "service.name",
@@ -129,6 +137,24 @@ def _clean_text(text: str) -> str:
     return _UUID.sub(_pseudonymized, text)
 
 
+def _secret_field(field: str) -> bool:
+    """Whether a field's text value is a credential."""
+
+    if field == "Signature" or field.lower() in _SAML_FIELDS:
+        return True
+    return _SECRET_FIELD.search(field) is not None and not field.lower().endswith("id")
+
+
+def _masked(value: Any) -> Any:
+    """A credential field's value: text masked whole, numbers kept."""
+
+    if isinstance(value, str):
+        return REDACTED
+    if isinstance(value, (list, tuple)):
+        return tuple(_masked(item) for item in value)
+    return value
+
+
 def _clean_tree(value: Any, field: str | None = None) -> Any:
     """A parsed JSON value, cleaned leaf by leaf so it stays valid JSON.
 
@@ -139,7 +165,8 @@ def _clean_tree(value: Any, field: str | None = None) -> Any:
     """
 
     if isinstance(value, dict):
-        image = value.get("type") in _IMAGE_BLOCKS
+        kind = value.get("type")  # a JSON schema's "type" can be a list
+        image = isinstance(kind, str) and kind in _IMAGE_BLOCKS
         return {
             key: IMAGE_REMOVED
             if image and key in _IMAGE_FIELDS and isinstance(item, str)
@@ -149,8 +176,8 @@ def _clean_tree(value: Any, field: str | None = None) -> Any:
     if isinstance(value, list):
         return [_clean_tree(item, field) for item in value]
     if isinstance(value, str):
-        if field is not None and _SECRET_FIELD.search(field) and not field.lower().endswith("id"):
-            return "[REDACTED]"
+        if field is not None and _secret_field(field):
+            return REDACTED
         return _clean_string(value)
     return value
 
@@ -158,14 +185,25 @@ def _clean_tree(value: Any, field: str | None = None) -> Any:
 def _clean_string(text: str) -> str:
     """A string attribute or JSON leaf: JSON cleaned as a tree, else as text."""
 
-    if text[:1] in ("{", "[", '"'):
+    body = text.strip(_JSON_WHITESPACE)
+    if body[:1] in ("{", "[", '"'):
         try:
-            parsed = json.loads(text)
+            parsed = json.loads(body)
         except ValueError:
             pass
         else:
-            return json.dumps(_clean_tree(parsed), ensure_ascii=False)
+            start = len(text) - len(text.lstrip(_JSON_WHITESPACE))
+            cleaned = json.dumps(_clean_tree(parsed), ensure_ascii=False)
+            return text[:start] + cleaned + text[start + len(body):]
     return _clean_text(text)
+
+
+def _clean_attribute(key: str, value: Any) -> Any:
+    """An attribute's value; a metadata field that holds a credential is masked."""
+
+    if key.startswith(_METADATA_PREFIXES) and _secret_field(key.rsplit(".", 1)[-1]):
+        return _masked(value)
+    return _clean(value)
 
 
 def _clean(value: Any) -> Any:
@@ -215,15 +253,25 @@ class PrivateSpanExporter(SpanExporter):
             spans: One batch from the span processor.
 
         Returns:
-            The wrapped exporter's result; FAILURE if cleaning or sending raised.
+            The wrapped exporter's result; FAILURE if sending raised. A span
+            that cannot be cleaned is left out and counted as failed.
         """
 
+        cleaned = []
+        for span in spans:
+            try:
+                cleaned.append(_cleaned(span))
+            except Exception:  # noqa: BLE001, S110 - never sent uncleaned; counted below
+                pass
+        dropped = len(spans) - len(cleaned)
         try:
-            result = self._exporter.export([_cleaned(span) for span in spans])
+            result = self._exporter.export(cleaned)
         except Exception:  # noqa: BLE001 - an exporter fault must not reach the app
             result = SpanExportResult.FAILURE
         if result is not SpanExportResult.SUCCESS:
-            self._note_failure(len(spans))
+            dropped = len(spans)
+        if dropped:
+            self._note_failure(dropped)
         return result
 
     def shutdown(self) -> None:
@@ -256,7 +304,7 @@ class PrivateSpanExporter(SpanExporter):
 def _cleaned(span: ReadableSpan) -> ReadableSpan:
     """``span`` as it may be sent to Langfuse."""
 
-    attributes = {key: _clean(value) for key, value in (span.attributes or {}).items()}
+    attributes = {key: _clean_attribute(key, value) for key, value in (span.attributes or {}).items()}
     attributes = {key: value for key, value in attributes.items() if _kept(key, value)}
     description = span.status.description
     scope = span.instrumentation_scope
@@ -311,11 +359,7 @@ def user_pseudonym(user_id: str) -> str:
     pseudonym = digest.hexdigest()[:32]
     # Remembered so the exporter can replace the raw id wherever a run's spans
     # repeat it: in metadata, paths, tool output.
-    with _known_users_lock:
-        _known_users[user_id] = pseudonym
-        _known_users.move_to_end(user_id)
-        while len(_known_users) > _KNOWN_USERS_MAX:
-            _known_users.popitem(last=False)
+    _known_users[user_id] = pseudonym
     return pseudonym
 
 

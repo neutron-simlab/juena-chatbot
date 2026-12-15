@@ -742,6 +742,104 @@ def test_image_blocks_lose_their_bytes_whatever_their_size() -> None:
     ]
 
 
+def test_credential_fields_are_masked_however_the_sdk_writes_them() -> None:
+    metadata = A.OBSERVATION_METADATA
+    output = {
+        "SAMLResponse": "PHNhbWxwOlJlc3BvbnNlIC8+",
+        "RelayState": "/chat/after-login",
+        "SigAlg": "rsa-sha256",
+        "Signature": "c2lnbmVk",
+        "signature": "def plot(run: str) -> Figure",  # a function's, not SAML's
+        "password": "correct horse battery staple",
+        "input_tokens": 23,
+    }
+
+    sent = _export(
+        _span(**{
+            f"{metadata}.password": "correct horse battery staple",
+            f"{A.TRACE_METADATA}.login.api_key": "plain-looking-secret",
+            f"{metadata}.scopes.access_token": ("first-secret", "second-secret"),
+            f"{metadata}.ls_max_tokens": 512,
+            f"{metadata}.thread_id": "chat-1",
+            f"{metadata}.note": "ask about correct horse",
+            A.OBSERVATION_OUTPUT: json.dumps(output),
+        })
+    )
+
+    assert dict(sent.attributes) == {
+        f"{metadata}.password": "[REDACTED]",
+        f"{A.TRACE_METADATA}.login.api_key": "[REDACTED]",
+        f"{metadata}.scopes.access_token": ("[REDACTED]", "[REDACTED]"),
+        f"{metadata}.ls_max_tokens": 512,
+        f"{metadata}.thread_id": "chat-1",
+        f"{metadata}.note": "ask about correct horse",
+        A.OBSERVATION_OUTPUT: json.dumps({
+            "SAMLResponse": "[REDACTED]",
+            "RelayState": "[REDACTED]",
+            "SigAlg": "[REDACTED]",
+            "Signature": "[REDACTED]",
+            "signature": "def plot(run: str) -> Figure",
+            "password": "[REDACTED]",
+            "input_tokens": 23,
+        }),
+    }
+
+
+def test_json_after_whitespace_is_still_cleaned_as_json() -> None:
+    text = "\n  " + json.dumps({"input_tokens": 23, "api_key": "plain-looking-secret"}) + "\n"
+
+    sent = _export(_span(**{A.OBSERVATION_OUTPUT: text}))
+
+    output = sent.attributes[A.OBSERVATION_OUTPUT]
+    assert output.startswith("\n  ") and output.endswith("}\n")
+    assert json.loads(output) == {"input_tokens": 23, "api_key": "[REDACTED]"}
+
+
+def test_a_json_schema_does_not_cost_the_batch(export_warnings) -> None:
+    schema = {"type": "object", "properties": {"peak": {"type": ["number", "null"]}}}
+    inner = _Collect()
+
+    langfuse_tracing.PrivateSpanExporter(inner).export([
+        _span("tool", **{A.OBSERVATION_OUTPUT: json.dumps(schema)}),
+        _span("model", **{A.OBSERVATION_OUTPUT: "unrelated"}),
+    ])
+
+    [[tool, model]] = inner.batches
+    assert json.loads(tool.attributes[A.OBSERVATION_OUTPUT]) == schema
+    assert model.attributes[A.OBSERVATION_OUTPUT] == "unrelated"
+    assert export_warnings() == []
+
+
+def test_a_span_that_cannot_be_cleaned_is_left_out_alone(monkeypatch, export_warnings) -> None:
+    cleaned = langfuse_tracing._cleaned
+
+    def fragile(span: ReadableSpan) -> ReadableSpan:
+        if span.name == "odd":
+            raise TypeError("unexpected structure")
+        return cleaned(span)
+
+    monkeypatch.setattr(langfuse_tracing, "_cleaned", fragile)
+    inner = _Collect()
+
+    result = langfuse_tracing.PrivateSpanExporter(inner).export([_span("odd"), _span("model")])
+
+    assert result is SpanExportResult.SUCCESS
+    assert [[span.name for span in batch] for batch in inner.batches] == [["model"]]
+    assert export_warnings() == ["tracing.export_failed spans=1"]
+
+
+def test_a_run_owner_stays_known_however_many_users_follow(monkeypatch) -> None:
+    monkeypatch.setattr(langfuse_tracing, "_pseudonym_key", b"k" * 32)
+    monkeypatch.setattr(langfuse_tracing, "_known_users", {})
+    owner = langfuse_tracing.user_pseudonym(str(OWNER))
+    for _ in range(5000):  # other users' runs while the owner's research job runs
+        langfuse_tracing.user_pseudonym(str(uuid4()))
+
+    sent = _export(_span(**{A.OBSERVATION_OUTPUT: f"report saved to /data/{OWNER}/report.md"}))
+
+    assert sent.attributes[A.OBSERVATION_OUTPUT] == f"report saved to /data/{owner}/report.md"
+
+
 def test_only_what_produced_the_spans_is_sent_as_resource_and_scope() -> None:
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.util.instrumentation import InstrumentationScope
