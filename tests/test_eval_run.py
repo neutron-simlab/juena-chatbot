@@ -1,13 +1,15 @@
-"""The evaluation runner's dataset checks and scores (scripts/eval_run.py)."""
+"""The evaluation runner's checks and scores (scripts/eval_run.py)."""
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -18,24 +20,62 @@ eval_run = importlib.util.module_from_spec(_spec)
 sys.modules["eval_run"] = eval_run  # dataclasses look their module up there
 _spec.loader.exec_module(eval_run)
 
+EXPECTED = {"file": "pkg/models/mod.py", "symbol": "thing"}
+MARKER = "internal-marker-7f3a"
+
+
+def _git(clone: Path, *args: str) -> str:
+    git = ["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    return subprocess.run([*git, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _commit(clone: Path, files: dict[str, str]) -> str:
+    for name, text in files.items():
+        (clone / name).parent.mkdir(parents=True, exist_ok=True)
+        (clone / name).write_text(text)
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-qm", "change")
+    return _git(clone, "rev-parse", "HEAD")
+
 
 def _repo(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
     clone = tmp_path / "clone"
     clone.mkdir()
-    for name, text in files.items():
-        (clone / name).parent.mkdir(parents=True, exist_ok=True)
-        (clone / name).write_text(text)
-    git = ["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.org"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "add", "."], check=True)
-    subprocess.run([*git, "commit", "-qm", "seed"], check=True)
-    return clone, subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    _git(clone, "init", "-q")
+    return clone, _commit(clone, files)
 
 
 def _case(**changes: str) -> eval_run.Case:
     fields = {"id": "c", "repo": "r", "revision": "0" * 40, "question": "q?",
-              "expected_file": "pkg/models/mod.py", "expected_symbol": "thing"}
+              "expected_file": EXPECTED["file"], "expected_symbol": EXPECTED["symbol"]}
     return eval_run.Case(**{**fields, **changes})
+
+
+def _tool(name: str, arguments: dict, result: str, *, status: str = "success", trace: str = "t1",
+          start: str = "2") -> dict:
+    """A TOOL observation as Langfuse returns it: the result is a serialized ToolMessage."""
+
+    return {"traceId": trace, "type": "TOOL", "name": name, "startTime": start, "input": json.dumps(arguments),
+            "output": json.dumps({"content": result, "type": "tool", "status": status})}
+
+
+def _root(trace: str = "t1", latency: float = 12.5) -> dict:
+    return {"traceId": trace, "type": "CHAIN", "name": "juena", "startTime": "0", "isRootObservation": True,
+            "endTime": "9", "latency": latency}
+
+
+READ_OK = "1  def thing():\n2      pass"
+READ_FAILED = "Error: File '/repos/r/pkg/models/mod.py' not found"
+
+
+def _score(evaluator, answer: str, rows: list[dict], complete: bool = True):
+    output = {"answer": answer, **eval_run.juena_evidence(rows, complete=complete)}
+    return evaluator(output=output, expected_output=EXPECTED, metadata={"repo": "r"})
+
+
+# --------------------------------------------------------------------------- #
+# The dataset
+# --------------------------------------------------------------------------- #
 
 
 def test_the_dataset_asks_about_public_indexed_repositories() -> None:
@@ -82,6 +122,56 @@ def test_cases_are_checked_against_the_index_and_the_clone(tmp_path: Path) -> No
     ]
 
 
+@pytest.mark.parametrize("text", ["0", "-1", "two", ""])
+def test_the_limit_must_be_a_positive_number(text: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        eval_run._positive(text)
+    assert eval_run._positive("2") == 2
+
+
+# --------------------------------------------------------------------------- #
+# The API: only the dataset's repositories, clean, at the indexed commit
+# --------------------------------------------------------------------------- #
+
+
+def _build(**changes) -> dict:
+    build = {"commit": "c" * 40, "uncommitted": False, "supervisor_prompt": "s1", "software_prompt": "w1",
+             "research_prompt": "r1", "scope": ["r"], "catalogue": ["r"], "repos_dir": ["r"],
+             "clones": {"r": {"revision": "a" * 40, "clean": True}}}
+    return {**build, **changes}
+
+
+@pytest.mark.parametrize(("changes", "problem"), [
+    ({}, None),
+    ({"catalogue": ["r", MARKER]}, f"catalogue includes repositories outside the dataset: {MARKER}"),
+    ({"repos_dir": ["r", MARKER]}, f"/repos includes repositories outside the dataset: {MARKER}"),
+    ({"clones": {"r": {"revision": "a" * 40, "clean": True}, MARKER: {"revision": "f" * 40, "clean": True}}},
+     f"configured repositories includes repositories outside the dataset: {MARKER}"),
+    ({"catalogue": []}, "r: the API does not serve it"),
+    ({"clones": {"r": {"revision": "b" * 40, "clean": True}}}, "r: the API's clone is at bbbbbbbbbbbb"),
+    ({"clones": {"r": {"revision": "a" * 40, "clean": False}}}, "r: the API's clone has local changes"),
+])
+def test_the_api_must_reach_only_the_dataset_at_the_indexed_commit(changes: dict, problem: str | None) -> None:
+    problems = eval_run.check_server(_build(**changes), [_case()], {"r": "a" * 40})
+    if problem is None:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and problem in problems[0]
+
+
+def test_a_run_records_the_apis_prompts_not_the_runners() -> None:
+    build = _build(uncommitted=True, software_prompt="served-hash")
+    metadata = eval_run.run_metadata(build, [_case()], {"r": "a" * 40})
+    assert metadata["commit"] == "c" * 40 + "+uncommitted"
+    assert metadata["software_prompt"] == "served-hash"
+    assert metadata["index_r"] == "a" * 40
+
+
+# --------------------------------------------------------------------------- #
+# Scores
+# --------------------------------------------------------------------------- #
+
+
 def test_cited_paths_skip_urls_and_repeats() -> None:
     answer = ("See `/repos/other/src/a.py` and pkg/models/mod.py (also pkg/models/mod.py), "
               "not https://github.com/o/r/blob/main/pkg/models/mod.py or mod.py alone.")
@@ -96,44 +186,161 @@ def test_cited_paths_skip_urls_and_repeats() -> None:
     ("It is in mod.py.", 0.0),
 ])
 def test_the_expected_file_must_be_cited(answer: str, value: float) -> None:
-    score = eval_run.expected_file_cited(output={"answer": answer}, expected_output={"file": "pkg/models/mod.py"},
-                                         metadata={"repo": "r"})
+    score = eval_run.expected_file_cited(output={"answer": answer}, expected_output=EXPECTED, metadata={"repo": "r"})
     assert (score.name, score.value) == ("expected_file_cited", value)
 
 
+@pytest.mark.parametrize(("answer", "value"), [
+    ("`thing()` in pkg/models/mod.py.", 1.0),
+    ("`thing2()` in pkg/models/mod.py.", 0.0),
+    ("`do_thing()` in pkg/models/mod.py.", 0.0),
+])
+def test_the_expected_symbol_must_be_named(answer: str, value: float) -> None:
+    score = eval_run.expected_symbol_cited(output={"answer": answer}, expected_output=EXPECTED)
+    assert (score.name, score.value) == ("expected_symbol_cited", value)
+
+
 def test_cited_files_must_exist_at_the_indexed_commit(tmp_path: Path) -> None:
-    clone, head = _repo(tmp_path, {"pkg/models/mod.py": "x\n"})
-    score = eval_run.make_files_exist(lambda repo: clone)
-    metadata = {"repo": "r", "revision": head}
-    result = score(output={"answer": "See models/mod.py and pkg/invented.py."}, metadata=metadata)
-    assert (result.value, result.comment) == (0.5, "missing: r:pkg/invented.py")
-    assert score(output={"answer": "No paths here."}, metadata=metadata) == []
+    clone, indexed = _repo(tmp_path, {"pkg/models/mod.py": "x\n"})
+    _commit(clone, {"pkg/added_later.py": "x\n"})  # the clone moved on after indexing
+    score = eval_run.make_files_exist(lambda repo: clone, {"r": indexed})
+    result = score(output={"answer": "See models/mod.py and pkg/added_later.py."}, metadata={"repo": "r"})
+    assert (result.value, result.comment) == (0.5, "missing: r:pkg/added_later.py")
+    # A repository outside the index has no files to cite.
+    result = score(output={"answer": f"See /repos/{MARKER}/pkg/models/mod.py."}, metadata={"repo": "r"})
+    assert (result.value, result.comment) == (0.0, f"missing: {MARKER}:pkg/models/mod.py")
+    assert score(output={"answer": "No paths here."}, metadata={"repo": "r"}) == []
 
 
-def test_evidence_is_juenas_tool_calls_in_order() -> None:
+@pytest.mark.parametrize(("rows", "value"), [
+    ([_tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_OK)], 1.0),
+    ([_tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_FAILED)], 0.0),
+    ([_tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_OK, status="error")], 0.0),
+    ([_tool("read_file", {"file_path": "/repos/other/pkg/models/mod.py"}, READ_OK)], 0.0),
+    ([_tool("grep", {"pattern": "thing"}, "/repos/r/pkg/models/mod.py:\n  1: def thing():")], 1.0),
+    ([_tool("grep", {"pattern": "thing", "path": "/repos/r/pkg/models/mod.py"}, "No matches found")], 0.0),
+    ([_tool("search_code_semantic", {"query": "thing"},
+            json.dumps({"results": [{"repo_id": "r", "path": "/repos/r/pkg/models/mod.py"}]}))], 1.0),
+    ([_tool("search_code_semantic", {"query": "thing"},
+            json.dumps({"results": [{"repo_id": "other", "path": "/repos/r/pkg/models/mod.py"}]}))], 0.0),
+    ([], 0.0),
+])
+def test_consulting_counts_what_a_tool_returned_not_what_it_asked_for(rows: list[dict], value: float) -> None:
+    score = _score(eval_run.expected_file_consulted, "", [_root(), *rows])
+    assert (score.name, score.value) == ("expected_file_consulted", value)
+
+
+def test_an_invented_answer_after_a_failed_read_scores_as_such() -> None:
+    """The review's case: a fabricated function, named after the file could not be read."""
+
+    rows = [_root(), _tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_FAILED)]
+    answer = "The function is `compute_model()` in `pkg/models/mod.py`."
+    assert _score(eval_run.expected_file_cited, answer, rows).value == 1.0
+    assert _score(eval_run.expected_symbol_cited, answer, rows).value == 0.0
+    assert _score(eval_run.expected_file_consulted, answer, rows).value == 0.0
+
+
+def test_consulting_is_read_before_the_evidence_is_clipped() -> None:
+    listing = "\n".join(f"/repos/r/pkg/other{n}.py:\n  1: thing" for n in range(400))
+    rows = [_root(), _tool("grep", {"pattern": "thing"}, listing + "\n/repos/r/pkg/models/mod.py:\n  1: thing")]
+    found = eval_run.juena_evidence(rows, complete=True)
+    assert found["evidence"][0]["output"].endswith(" […]")
+    assert "r/pkg/models/mod.py" in found["consulted"]
+
+
+def test_an_incomplete_trace_leaves_consulting_unscored() -> None:
+    rows = [_tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_OK)]
+    assert _score(eval_run.expected_file_consulted, "", rows, complete=False) == []
+
+
+# --------------------------------------------------------------------------- #
+# Reading JüNA's trace
+# --------------------------------------------------------------------------- #
+
+
+def test_evidence_is_juenas_tool_calls_in_order_with_its_usage() -> None:
     rows = [
-        {"traceId": "experiment", "type": "TOOL", "name": "own", "startTime": "1"},
-        {"traceId": "t1", "type": "TOOL", "name": "read_file", "startTime": "3",
-         "input": '{"path": "/repos/r/pkg/models/mod.py"}', "output": "x" * 5000},
-        {"traceId": "t1", "type": "TOOL", "name": "grep", "startTime": "2",
-         "input": '{"pattern": "thing"}', "output": json.dumps({"content": "pkg/models/mod.py:1", "type": "tool"})},
-        {"traceId": "t1", "type": "GENERATION", "name": "ChatOpenAI", "startTime": "1", "model": "m1"},
-        {"traceId": "t2", "type": "CHAIN", "name": "model", "startTime": "4"},
+        _root(latency=12.5),
+        _tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, "x" * 5000, start="3"),
+        _tool("grep", {"pattern": "thing"}, "/repos/r/pkg/models/mod.py", start="2"),
+        {"traceId": "t1", "type": "GENERATION", "name": "ChatOpenAI", "startTime": "1", "model": "m1",
+         "usageDetails": {"input": 90, "output": 10, "total": 100}},
+        {"traceId": "t2", "type": "GENERATION", "name": "ChatOpenAI", "startTime": "4", "model": "m2",
+         "usageDetails": {"input": 40, "output": 2, "total": 42}},
     ]
-    found = eval_run.juena_evidence(rows, "experiment")
+    found = eval_run.juena_evidence(rows, complete=True)
     assert found["juena_traces"] == ["t1", "t2"]
-    assert found["models"] == ["m1"]
+    assert (found["models"], found["model_calls"], found["tokens"], found["seconds"]) == (["m1", "m2"], 2, 142, 12.5)
     assert [step["tool"] for step in found["evidence"]] == ["grep", "read_file"]
-    assert found["evidence"][0]["output"] == "pkg/models/mod.py:1"
     assert found["evidence"][1]["output"] == "x" * eval_run.EVIDENCE_CHARS + " […]"
 
 
-def test_consulting_the_expected_file_is_scored_only_with_a_trace() -> None:
-    expected = {"file": "pkg/models/mod.py"}
-    steps = [{"tool": "read_file", "input": '{"path": "/repos/r/pkg/models/mod.py"}', "output": "x"}]
-    assert eval_run.expected_file_consulted(output={"juena_traces": [], "evidence": []},
-                                            expected_output=expected) == []
-    assert eval_run.expected_file_consulted(output={"juena_traces": ["t"], "evidence": steps},
-                                            expected_output=expected).value == 1.0
-    assert eval_run.expected_file_consulted(output={"juena_traces": ["t"], "evidence": []},
-                                            expected_output=expected).value == 0.0
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_a_late_tool_result_is_waited_for() -> None:
+    """Two equal polls before JüNA's run has ended are not the end of it."""
+
+    read = _tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_OK, start="3")
+    own = {"traceId": "experiment", "type": "SPAN", "name": "task", "startTime": "0"}
+    polls = iter([
+        [own, _tool("grep", {"pattern": "thing"}, "No matches found")],
+        [own, _tool("grep", {"pattern": "thing"}, "No matches found")],
+        [own, _tool("grep", {"pattern": "thing"}, "No matches found"), read, _root()],
+    ])
+    last: list[dict] = []
+
+    def fetch() -> list[dict]:
+        nonlocal last
+        last = next(polls, last)
+        return last
+
+    clock = _Clock()
+    found = eval_run.wait_for_evidence(fetch, "experiment", wait=60, poll=5, sleep=clock.sleep, clock=clock)
+    assert found["evidence_complete"] is True
+    assert found["juena_traces"] == ["t1"]
+    assert found["consulted"] == ["r/pkg/models/mod.py"]
+
+
+def test_a_trace_that_never_ends_is_marked_incomplete() -> None:
+    clock = _Clock()
+    rows = [_tool("grep", {"pattern": "thing"}, "No matches found")]
+    found = eval_run.wait_for_evidence(lambda: rows, None, wait=60, poll=5, sleep=clock.sleep, clock=clock)
+    assert found["evidence_complete"] is False
+    assert clock.now == 60
+
+
+# --------------------------------------------------------------------------- #
+# Run completion
+# --------------------------------------------------------------------------- #
+
+
+def test_one_failed_chat_out_of_two_is_reported() -> None:
+    """Through the SDK's own runner, which leaves a failed item out of its results."""
+
+    from langfuse import Langfuse
+
+    def task(*, item, **_):
+        if item.id == "d/second":
+            raise RuntimeError("JüNA gave no answer")
+        return {"answer": "ok"}
+
+    items = [SimpleNamespace(id=f"d/{name}", input={"question": name}, expected_output=None, metadata=None)
+             for name in ("first", "second")]
+    langfuse = Langfuse(public_key="pk-lf-" + "test", secret_key="sk-lf-" + "test",
+                        base_url="http://127.0.0.1:9", tracing_enabled=False)
+    result = langfuse.run_experiment(name="t", data=items, task=task)
+    requested = ["d/first", "d/second", "d/third"]
+    assert eval_run.completion_problems(requested, ["d/first", "d/second"], result.item_results) == [
+        "d/third: not in the Langfuse dataset",
+        "d/second: failed, see its trace",
+    ]
+    assert eval_run.completion_problems(requested[:1], requested[:1], result.item_results) == []

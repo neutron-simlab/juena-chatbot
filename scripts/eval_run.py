@@ -2,16 +2,18 @@
 
 Development only. It signs in through `/auth/dev-login` (AUTH_DEV_BYPASS) and
 sends each question, in a new chat, through the running API exactly as the UI
-would, so the run uses the real supervisor, specialists, tools and index.
+would, so the run uses the real supervisor, specialists, tools and index. The
+API must be `juena eval-serve`: limited to the dataset's repositories.
+
+Before a run it checks the API's `/eval/build`: it may reach no repository
+outside the dataset, and it must serve every repository clean at the commit
+the index holds, which is the commit each question was written against. The
+run records that API's build and prompts.
 
 Per question, Langfuse then holds an experiment trace with the answer and the
-tool calls JüNA made, in the same session as JüNA's own full trace, plus three
+tool calls JüNA made, in the same session as JüNA's own full trace, plus the
 scores computed here. An LLM judge and team labels are added in Langfuse
 (deploy/LANGFUSE.md, "Evaluation").
-
-The questions are public and written against the commit each repository was
-indexed at. The run refuses to start when the index holds another commit, so
-every run of a dataset measures the same code base.
 
 Usage: python scripts/eval_run.py [--check] [--limit N] [--run-name NAME] [DATASET]
 """
@@ -19,7 +21,6 @@ Usage: python scripts/eval_run.py [--check] [--limit N] [--run-name NAME] [DATAS
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -38,16 +39,16 @@ from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = REPO_ROOT / "eval/software-repos.jsonl"
-PROMPTS = {
-    "supervisor_prompt": REPO_ROOT / "src/juena/agents/SUPERVISOR.md",
-    "software_prompt": REPO_ROOT / "src/juena/agents/specialists/software/AGENT.md",
-}
 FIELDS = ("id", "repo", "revision", "question", "expected_file", "expected_symbol")
 EVIDENCE_CHARS = 4000
-EVIDENCE_WAIT_SECONDS = 120
+EVIDENCE_WAIT_SECONDS = 180
+EVIDENCE_POLL_SECONDS = 5
 # A repository path with at least one directory, optionally behind JüNA's
 # `/repos/<id>/` mount, and not part of a URL.
 CITED_PATH = re.compile(r"(?<![\w/:.-])(?:/repos/(?P<repo>[\w.-]+)/)?(?P<path>(?:[\w.-]+/)+[\w.-]+\.\w+)")
+REPOS_PATH = re.compile(r"/repos/([\w.-]+)/([^\s:'\"`,)]+)")
+SEARCH_TOOLS = {"search_code_semantic", "search_docs_local"}
+NUMBERED_ROW = re.compile(r"^\s*\d+(?:\.\d+)?(?:  |\t)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,38 @@ def check_cases(cases: list[Case], indexed: dict[str, str], clone: Callable[[str
     return problems
 
 
+def check_server(build: dict[str, Any], cases: list[Case], indexed: dict[str, str]) -> list[str]:
+    """Return why the API cannot run these cases, if it cannot.
+
+    The questions are public, and so must be everything an answer can draw on:
+    the API may list, search, clone or show no repository outside the dataset.
+    And the files the agent reads must be the indexed commit, unmodified.
+
+    Args:
+        build: The API's `/eval/build` report.
+        cases: The dataset.
+        indexed: The commit the index holds, by repository.
+    """
+
+    allowed = {case.repo for case in cases}
+    problems = []
+    for name, reachable in (("catalogue", build["catalogue"]), ("configured repositories", build["clones"]),
+                            ("/repos", build["repos_dir"])):
+        if outside := sorted(set(reachable) - allowed):
+            problems.append(f"the API's {name} includes repositories outside the dataset: {', '.join(outside)} "
+                            "(serve it with `juena eval-serve`)")
+    for repo in sorted(allowed):
+        clone = build["clones"].get(repo)
+        if repo not in build["catalogue"] or clone is None:
+            problems.append(f"{repo}: the API does not serve it")
+        elif clone["revision"] != indexed.get(repo):
+            problems.append(f"{repo}: the API's clone is at {str(clone['revision'])[:12]}, "
+                            f"the index holds {str(indexed.get(repo))[:12]}")
+        elif not clone["clean"]:
+            problems.append(f"{repo}: the API's clone has local changes")
+    return problems
+
+
 def cited_paths(answer: str, repo: str) -> list[tuple[str, str]]:
     """Return the (repository, path) pairs an answer cites, in order, once each."""
 
@@ -131,31 +164,44 @@ def expected_file_cited(*, output: dict, expected_output: dict, metadata: dict, 
                       value=float(_cites(output["answer"], metadata["repo"], expected_output["file"])))
 
 
-def expected_file_consulted(*, output: dict, expected_output: dict, **_: Any) -> Any:
-    """1 when a tool call or result in JüNA's trace mentions the expected file.
+def expected_symbol_cited(*, output: dict, expected_output: dict, **_: Any) -> Any:
+    """1 when the answer names the expected function, class or subroutine, else 0."""
 
-    Separates a retrieval failure (0) from an answer that ignored good
-    evidence (1 here, 0 for `expected_file_cited`). No score without a trace.
+    from langfuse import Evaluation
+
+    named = re.search(rf"(?<!\w){re.escape(expected_output['symbol'])}(?!\w)", output["answer"])
+    return Evaluation(name="expected_symbol_cited", value=float(bool(named)))
+
+
+def expected_file_consulted(*, output: dict, expected_output: dict, metadata: dict, **_: Any) -> Any:
+    """1 when a tool returned the expected file: a successful read, or a search or grep hit.
+
+    A request for the file does not count; what came back does. Separates a
+    retrieval failure (0) from an answer that ignored good evidence (1 here,
+    0 for `expected_file_cited`). No score when JüNA's trace was incomplete.
     """
 
     from langfuse import Evaluation
 
-    if not output["juena_traces"]:
+    if not output["evidence_complete"]:
         return []
-    seen = any(expected_output["file"] in step["input"] + step["output"] for step in output["evidence"])
-    return Evaluation(name="expected_file_consulted", value=float(seen))
+    wanted = f"{metadata['repo']}/{expected_output['file']}"
+    return Evaluation(name="expected_file_consulted", value=float(wanted in output["consulted"]))
 
 
-def make_files_exist(clone: Callable[[str], Path]) -> Callable[..., Any]:
-    """Build the evaluator that checks each cited file exists at the indexed commit.
+def make_files_exist(clone: Callable[[str], Path], indexed: dict[str, str]) -> Callable[..., Any]:
+    """Build the evaluator that checks each cited file exists at its indexed commit.
 
     A cited path counts when a file at the commit ends with it, so a path given
-    relative to a subdirectory is not mistaken for an invented one.
+    relative to a subdirectory is not mistaken for an invented one. A path in a
+    repository the index does not hold counts as missing.
     """
 
     @cache
-    def tree(repo: str, revision: str) -> tuple[str, ...]:
-        return tuple(_git(clone(repo), "ls-tree", "-r", "--name-only", revision).stdout.splitlines())
+    def tree(repo: str) -> tuple[str, ...]:
+        if repo not in indexed:
+            return ()
+        return tuple(_git(clone(repo), "ls-tree", "-r", "--name-only", indexed[repo]).stdout.splitlines())
 
     def cited_files_exist(*, output: dict, metadata: dict, **_: Any) -> Any:
         from langfuse import Evaluation
@@ -164,30 +210,95 @@ def make_files_exist(clone: Callable[[str], Path]) -> Callable[..., Any]:
         if not cited:
             return []
         missing = [f"{repo}:{path}" for repo, path in cited
-                   if not any(name == path or name.endswith(f"/{path}")
-                              for name in tree(repo, metadata["revision"] if repo == metadata["repo"] else "HEAD"))]
+                   if not any(name == path or name.endswith(f"/{path}") for name in tree(repo))]
         return Evaluation(name="cited_files_exist", value=1 - len(missing) / len(cited),
                           comment=f"missing: {', '.join(missing)}" if missing else None)
 
     return cited_files_exist
 
 
-def _clip(value: Any) -> str:
+def _message(value: Any) -> tuple[str, str | None]:
+    """A tool result's text and status; tool results arrive as serialized messages."""
+
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    try:  # A tool result arrives as a serialized message; keep its content.
+    try:
         parsed = json.loads(text)
-        if isinstance(parsed, dict) and isinstance(parsed.get("content"), str):
-            text = parsed["content"]
     except ValueError:
-        pass
+        return text, None
+    if isinstance(parsed, dict) and isinstance(parsed.get("content"), str):
+        return parsed["content"], parsed.get("status")
+    return text, None
+
+
+def _clip(text: str) -> str:
     return text if len(text) <= EVIDENCE_CHARS else text[:EVIDENCE_CHARS] + " […]"
+
+
+def _hits(value: Any) -> list[dict]:
+    if isinstance(value, dict):
+        own = [value] if "repo_id" in value and "path" in value else []
+        return own + [hit for item in value.values() for hit in _hits(item)]
+    if isinstance(value, list):
+        return [hit for item in value for hit in _hits(item)]
+    return []
+
+
+def returned_files(tool: str, arguments: str, result: str, status: str | None) -> set[str]:
+    """The `repo/path` files a tool call returned: read, matched or found.
+
+    Read from the whole result, before it is clipped for the evidence.
+    """
+
+    if status == "error" or result.lstrip().startswith("Error"):
+        return set()
+    if tool == "read_file":
+        try:
+            path = json.loads(arguments).get("file_path") or ""
+        except (ValueError, AttributeError):
+            return set()
+        found = REPOS_PATH.fullmatch(path)
+        return {f"{found[1]}/{found[2]}"} if found and NUMBERED_ROW.search(result) else set()
+    if tool == "grep":
+        return {f"{repo}/{path}" for line in result.splitlines()
+                if (found := REPOS_PATH.match(line.strip())) for repo, path in [found.groups()]}
+    if tool in SEARCH_TOOLS:
+        try:
+            hits = _hits(json.loads(result))
+        except ValueError:
+            return set()
+        return {f"{found[1]}/{found[2]}" for hit in hits
+                if (found := REPOS_PATH.fullmatch(str(hit["path"]))) and found[1] == hit["repo_id"]}
+    return set()
+
+
+def juena_evidence(rows: list[dict], *, complete: bool) -> dict[str, Any]:
+    """Pick JüNA's tool calls, the files they returned, and its usage from its observations."""
+
+    tools = sorted((row for row in rows if row["type"] == "TOOL"), key=lambda row: row["startTime"])
+    evidence, consulted = [], set()
+    for row in tools:
+        arguments, _ = _message(row.get("input") or "")
+        result, status = _message(row.get("output") or "")
+        consulted |= returned_files(row["name"], arguments, result, status)
+        evidence.append({"tool": row["name"], "input": _clip(arguments), "output": _clip(result)})
+    generations = [row for row in rows if row["type"] == "GENERATION"]
+    return {
+        "juena_traces": sorted({row["traceId"] for row in rows}),
+        "evidence_complete": complete,
+        "evidence": evidence,
+        "consulted": sorted(consulted),
+        "models": sorted({row["model"] for row in generations if row.get("model")}),
+        "model_calls": len(generations),
+        "tokens": sum(int((row.get("usageDetails") or {}).get("total") or 0) for row in generations),
+        "seconds": max((row.get("latency") or 0 for row in rows if row.get("isRootObservation")), default=None),
+    }
 
 
 def session_observations(api: httpx.Client, session: str) -> list[dict]:
     """Return every observation Langfuse holds for a session."""
 
     rows: list[dict] = []
-    params: dict[str, Any] = {"sessionId": session, "fields": "core,basic,io,model", "limit": 1000}
+    params: dict[str, Any] = {"sessionId": session, "fields": "core,basic,io,model,usage", "limit": 1000}
     while True:
         response = api.get("/v2/observations", params=params)
         response.raise_for_status()
@@ -198,43 +309,59 @@ def session_observations(api: httpx.Client, session: str) -> list[dict]:
         params["cursor"] = cursor
 
 
-def juena_evidence(rows: list[dict], exclude_trace: str | None) -> dict[str, Any]:
-    """Pick JüNA's traces, tool calls and models from a session's observations."""
+def _finished(rows: list[dict]) -> bool:
+    """Whether every trace among the rows has its root, which ends last, in Langfuse."""
 
-    rows = [row for row in rows if row["traceId"] != exclude_trace]
-    tools = sorted((row for row in rows if row["type"] == "TOOL"), key=lambda row: row["startTime"])
-    return {
-        "juena_traces": sorted({row["traceId"] for row in rows}),
-        "evidence": [{"tool": row["name"], "input": _clip(row.get("input") or ""),
-                      "output": _clip(row.get("output") or "")} for row in tools],
-        "models": sorted({row["model"] for row in rows if row["type"] == "GENERATION" and row.get("model")}),
-    }
+    ended = {row["traceId"] for row in rows if row.get("isRootObservation") and row.get("endTime")}
+    return bool(rows) and ended == {row["traceId"] for row in rows}
 
 
-def wait_for_evidence(api: httpx.Client, session: str, exclude_trace: str | None) -> dict[str, Any]:
-    """Wait until JüNA's trace has arrived and stopped growing, then read it."""
+def wait_for_evidence(fetch: Callable[[], list[dict]], exclude_trace: str | None, *,
+                      wait: float = EVIDENCE_WAIT_SECONDS, poll: float = EVIDENCE_POLL_SECONDS,
+                      sleep: Callable[[float], None] = time.sleep,
+                      clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """Wait for JüNA's whole trace, then read it.
 
-    deadline = time.monotonic() + EVIDENCE_WAIT_SECONDS
-    previous = -1
+    Complete means every trace's root has arrived and, one poll later, nothing
+    more has. Before that, the evidence is returned marked incomplete.
+    """
+
+    deadline = clock() + wait
+    previous = None
     while True:
-        rows = [row for row in session_observations(api, session) if row["traceId"] != exclude_trace]
-        if (rows and len(rows) == previous) or time.monotonic() > deadline:
-            return juena_evidence(rows, exclude_trace)
-        previous = len(rows)
-        time.sleep(5)
+        rows = [row for row in fetch() if row["traceId"] != exclude_trace]
+        if _finished(rows) and len(rows) == previous:
+            return juena_evidence(rows, complete=True)
+        if clock() >= deadline:
+            return juena_evidence(rows, complete=False)
+        previous = len(rows) if _finished(rows) else None
+        sleep(poll)
 
 
-def run_metadata(cases: list[Case], indexed: dict[str, str]) -> dict[str, str]:
-    """What a run measured: the code, the prompts and the index."""
+def run_metadata(build: dict[str, Any], cases: list[Case], indexed: dict[str, str]) -> dict[str, str]:
+    """What a run measured: the API's build and prompts, and the index."""
 
-    commit = _git(REPO_ROOT, "rev-parse", "HEAD").stdout.strip()
-    changed = _git(REPO_ROOT, "status", "--porcelain", "--", "src").stdout.strip()
     return {
-        "commit": commit + ("+uncommitted" if changed else ""),
-        **{name: hashlib.sha256(path.read_bytes()).hexdigest()[:12] for name, path in PROMPTS.items()},
+        "commit": f"{build['commit']}{'+uncommitted' if build['uncommitted'] else ''}",
+        **{name: str(build[name]) for name in ("supervisor_prompt", "software_prompt", "research_prompt")},
         # One key per repository: Langfuse drops trace metadata values over 200 characters.
         **{f"index_{repo}": indexed[repo] for repo in sorted({case.repo for case in cases})},
     }
+
+
+def completion_problems(requested: list[str], fetched: list[str], results: list[Any]) -> list[str]:
+    """Return which requested questions did not run or did not finish.
+
+    Args:
+        requested: The dataset item ids asked for.
+        fetched: The ids Langfuse returned of those.
+        results: The experiment's item results; Langfuse leaves out an item whose task failed.
+    """
+
+    completed = {getattr(result.item, "id", None) for result in results if result.output is not None}
+    problems = [f"{item}: not in the Langfuse dataset" for item in requested if item not in fetched]
+    return problems + [f"{item}: failed, see its trace" for item in requested
+                       if item in fetched and item not in completed]
 
 
 def sign_in(api_url: str) -> str:
@@ -250,28 +377,45 @@ def sign_in(api_url: str) -> str:
     return token
 
 
+def _positive(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError("must be a whole number of at least 1")
+    return int(text)
+
+
 def main() -> int:
-    """Check the dataset against the index, upload it and run the experiment."""
+    """Check the dataset and the API, upload the dataset and run the experiment."""
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("dataset", nargs="?", type=Path, default=DEFAULT_DATASET)
-    parser.add_argument("--check", action="store_true", help="only check the dataset against the index")
-    parser.add_argument("--limit", type=int, help="run only the first N questions")
+    parser.add_argument("--check", action="store_true", help="only check the dataset and the API")
+    parser.add_argument("--limit", type=_positive, help="run only the first N questions")
     parser.add_argument("--run-name", help="name of this run in Langfuse (default: timestamped)")
     parser.add_argument("--api", default="http://127.0.0.1:8080", help="the development API")
     parser.add_argument("--langfuse", default="http://localhost:3000", help="the development Langfuse")
     args = parser.parse_args()
 
+    from juena_core.server.identity import SESSION_COOKIE_NAME
+
     from juena.indexing.rag_index import build_search_index
     from juena.indexing.repo_manager import RepoManager
 
     cases = load_cases(args.dataset)
-    indexed = build_search_index().indexed_revisions()
+    # Only the dataset's repositories: a citation of any other counts as missing.
+    indexed = {repo: commit for repo, commit in build_search_index().indexed_revisions().items()
+               if repo in {case.repo for case in cases}}
     clone = RepoManager().local_root
-    if problems := check_cases(cases, indexed, clone):
-        print("The dataset does not match this index:", *problems, sep="\n  ", file=sys.stderr)
+    token = sign_in(args.api)
+    response = httpx.get(f"{args.api}/eval/build", cookies={SESSION_COOKIE_NAME: token}, timeout=60)
+    if response.status_code == 404:
+        print(f"{args.api} has no /eval/build: start it with `juena eval-serve`.", file=sys.stderr)
         return 1
-    print(f"{len(cases)} questions match the index.")
+    response.raise_for_status()
+    build = response.json()
+    if problems := check_cases(cases, indexed, clone) + check_server(build, cases, indexed):
+        print("Cannot run:", *problems, sep="\n  ", file=sys.stderr)
+        return 1
+    print(f"{len(cases)} questions match the index, and the API serves exactly their repositories.")
     if args.check:
         return 0
 
@@ -283,7 +427,7 @@ def main() -> int:
     keys = (os.getenv("LANGFUSE_PUBLIC_KEY") or "", os.getenv("LANGFUSE_SECRET_KEY") or "")
     langfuse = Langfuse(public_key=keys[0], secret_key=keys[1], base_url=args.langfuse, tracing_enabled=True)
     api = httpx.Client(base_url=f"{args.langfuse}/api/public", auth=keys, timeout=30)
-    agent = AgentClient(base_url=args.api, agent="juena", timeout=600, session_token=sign_in(args.api))
+    agent = AgentClient(base_url=args.api, agent="juena", timeout=600, session_token=token)
 
     name = args.dataset.stem
     langfuse.create_dataset(name=name, description=f"Public evaluation questions from eval/{args.dataset.name}")
@@ -292,9 +436,9 @@ def main() -> int:
             dataset_name=name, id=f"{name}/{case.id}", input={"question": case.question},
             expected_output={"file": case.expected_file, "symbol": case.expected_symbol},
             metadata={"repo": case.repo, "revision": case.revision})
-    wanted = [f"{name}/{case.id}" for case in cases][: args.limit]
-    items = sorted((item for item in langfuse.get_dataset(name).items if item.id in wanted),
-                   key=lambda item: wanted.index(item.id))
+    requested = [f"{name}/{case.id}" for case in cases][: args.limit]
+    items = sorted((item for item in langfuse.get_dataset(name).items if item.id in requested),
+                   key=lambda item: requested.index(item.id))
 
     def task(*, item: Any, **_: Any) -> dict[str, Any]:
         thread = str(uuid.uuid4())
@@ -305,17 +449,25 @@ def main() -> int:
             for frame in agent.stream(item.input["question"], thread_id=thread):
                 if getattr(frame, "type", None) == "ai" and frame.content:
                     answer = frame.content
-            return {"answer": answer, "chat": thread,
-                    **wait_for_evidence(api, thread, langfuse.get_current_trace_id())}
+            if not answer.strip():
+                raise RuntimeError("JüNA gave no answer")
+            evidence = wait_for_evidence(lambda: session_observations(api, thread), langfuse.get_current_trace_id())
+            return {"answer": answer, "chat": thread, **evidence}
 
+    metadata = run_metadata(build, cases, indexed)
     try:
         result = langfuse.run_experiment(
-            name=f"{name} @ {run_metadata(cases, indexed)['commit'][:12]}", run_name=args.run_name,
-            data=items, task=task, max_concurrency=1, metadata=run_metadata(cases, indexed),
-            evaluators=[expected_file_cited, expected_file_consulted, make_files_exist(clone)])
+            name=f"{name} @ {metadata['commit'][:12]}", run_name=args.run_name, data=items, task=task,
+            max_concurrency=1, metadata=metadata,
+            evaluators=[expected_file_cited, expected_symbol_cited, expected_file_consulted,
+                        make_files_exist(clone, indexed)])
         print(result.format())
     finally:
         langfuse.shutdown()
+    if problems := completion_problems(requested, [item.id for item in items], result.item_results):
+        print(f"Incomplete run: {len(problems)} of {len(requested)} questions have no result:",
+              *problems, sep="\n  ", file=sys.stderr)
+        return 1
     return 0
 
 
