@@ -343,6 +343,63 @@ def test_langfuse_tracing_starts_when_configured() -> None:
     assert "Langfuse: enabled" in result.stdout
 
 
+_LANGFUSE_ON = {
+    "LANGFUSE_TRACING": "true",
+    "LANGFUSE_BASE_URL": "http://127.0.0.1:9",
+    "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
+    "LANGFUSE_SECRET_KEY": "sk-lf-test",
+}
+_PSEUDONYM_KEY_ERROR = (
+    "LANGFUSE_PSEUDONYM_KEY must contain at least 32 characters when "
+    "LANGFUSE_TRACING is enabled in production"
+)
+_LANGSMITH_ERROR = "LANGSMITH_TRACING must be false in production"
+
+
+@pytest.mark.parametrize("key", ["", "x" * 31])
+def test_production_langfuse_needs_a_pseudonym_key(key: str) -> None:
+    # Other production settings are missing too; the check names every problem.
+    result = _run_config(
+        {**_LANGFUSE_ON, "ENVIRONMENT": "production", "LANGFUSE_PSEUDONYM_KEY": key},
+        "from juena.core.config import global_config",
+    )
+
+    assert result.returncode != 0
+    assert _PSEUDONYM_KEY_ERROR in result.stdout + result.stderr
+
+
+def test_a_long_enough_pseudonym_key_satisfies_production() -> None:
+    result = _run_config(
+        {**_LANGFUSE_ON, "ENVIRONMENT": "production", "LANGFUSE_PSEUDONYM_KEY": "x" * 32},
+        "from juena.core.config import global_config",
+    )
+
+    assert _PSEUDONYM_KEY_ERROR not in result.stdout + result.stderr
+
+
+def test_development_langfuse_starts_without_a_pseudonym_key() -> None:
+    result = _run_config(_LANGFUSE_ON, "from juena.core.config import global_config")
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_production_refuses_langsmith() -> None:
+    # LangSmith would receive every conversation in full.
+    result = _run_config(
+        {"ENVIRONMENT": "production", "LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "test-langsmith-key"},
+        "from juena.core.config import global_config",
+    )
+
+    assert result.returncode != 0
+    assert _LANGSMITH_ERROR in result.stdout + result.stderr
+
+
+def test_production_without_langsmith_raises_no_langsmith_error() -> None:
+    result = _run_config({"ENVIRONMENT": "production"}, "from juena.core.config import global_config")
+
+    assert _LANGSMITH_ERROR not in result.stdout + result.stderr
+
+
 def test_filesystem_identity_secret_is_required_with_execution_disabled() -> None:
     for secret in ("", "short"):
         try:

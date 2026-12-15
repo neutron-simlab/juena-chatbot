@@ -814,6 +814,11 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
         production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
     fi
+    # Traces name the deployed commit, so runs can be compared across releases.
+    # safe.directory: this runs as root in an admin's checkout, which prod up
+    # already trusts to build and configure the service.
+    JUENA_RELEASE="$(git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)"
+    export JUENA_RELEASE
     echo "Deploying from $REPO_ROOT ($PROD_PROXY_MODE proxy; $PROD_ENV_FILE)"
     if [ "$PROD_PROXY_MODE" = shared ]; then
         "${COMPOSE_PROD[@]}" up -d --build --wait --wait-timeout 900 juena-chatbot \

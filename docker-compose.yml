@@ -150,6 +150,10 @@ services:
       - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL:-}
       - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
       - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      # Keys the pseudonyms of chat and user ids in traces; production requires it.
+      - LANGFUSE_PSEUDONYM_KEY=${LANGFUSE_PSEUDONYM_KEY:-}
+      # The deployed commit, so traces compare releases. `prod up` sets it.
+      - JUENA_RELEASE=${JUENA_RELEASE:-}
 
       # Environment settings
       - ENVIRONMENT=${ENVIRONMENT:-production}
