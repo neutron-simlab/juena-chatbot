@@ -46,12 +46,19 @@ Read `LANGFUSE_INIT_USER_PASSWORD` locally as root for the first login. Setup
 backs up the chatbot's environment and installs the project keys. If setup is
 interrupted, rerun it with the original email and URL to finish with the same
 credentials. A completed installation refuses further setup attempts.
-`langfuse-status` shows health and `langfuse-down` preserves data and accounts.
+`langfuse-status` shows health and the last pruning; `langfuse-down` preserves
+data and accounts.
 
-**Before collecting user conversations**, agree the disclosure with the data
-protection officer, verify capacity with representative synthetic runs, and
-verify deletion after 30 days in both ClickHouse and object storage. Pruning
-is pending. Keep `LANGFUSE_TRACING=false` until these checks are complete.
+**Before collecting user conversations**, keep `LANGFUSE_TRACING=false` until:
+
+- the data protection officer has agreed the user notice (wording under
+  Retention below);
+- capacity is verified with representative synthetic runs;
+- a synthetic trace has been followed through the VM's daily timer until both
+  its ClickHouse files and its raw MinIO event file are gone;
+- if the Langfuse volumes are backed up, the notice states how long backup
+  copies are kept.
+
 Once approved, set it to `true` in `/etc/juena/juena.env` and run
 `sudo ./juena prod up`. The chatbot sends traces to `http://langfuse-web:3000`
 over the private production network.
@@ -59,11 +66,79 @@ over the private production network.
 - **Upgrade:** change the web and worker image tags together (one release) and
   run `langfuse-up`.
 - **Logs:** `sudo ./juena prod journal langfuse-web`, and likewise
-  `langfuse-worker`, `langfuse-clickhouse`, `langfuse-minio`, `langfuse-redis`
-  and `langfuse-postgres`.
+  `langfuse-worker`, `langfuse-clickhouse`, `langfuse-minio`, `langfuse-redis`,
+  `langfuse-postgres` and `langfuse-prune`.
 - **Memory limits:** web and worker 1 GB each, ClickHouse 3 GB, Postgres and
   MinIO 512 MB each, Redis 256 MB. These are starting values: check them
   against the VM's use before turning tracing on.
+
+### Retention (30 days)
+
+Langfuse's own retention setting is an Enterprise feature, so JüNA deletes
+old data itself. Data becomes **due for deletion 30 days after it was
+recorded**. A daily timer runs `sudo ./juena prod langfuse-prune`, which
+submits deletions; Langfuse carries them out in the background.
+
+| Data | Due when | Each daily run |
+| --- | --- | --- |
+| Traces, with their scores | Started more than 30 days ago | Asks Langfuse to delete them |
+| Scores on a chat or on no trace | Older than 30 days | Asks Langfuse to delete them, one by one |
+| Rows Langfuse deleted | After the previous run | Rewrites them off disk (`APPLY DELETED MASK`) |
+| File index, accounting rows (ClickHouse; IDs only) | Older than 30 days | Deletes them from disk |
+| ClickHouse log tables switched off in `clickhouse/system-logs.xml` | Left from an earlier configuration | Drops them; no other table is touched |
+| ClickHouse's query log | Older than 30 days | Nothing: ClickHouse expires it itself |
+| Raw event files (MinIO `events/`) | Older than 30 days | Nothing: a MinIO expiry rule removes them |
+
+**Expected timeline** while the timer and Langfuse's worker run: due data is
+gone from the UI and API within a day of becoming due (the next run plus a
+few minutes), and its original ClickHouse files are gone after the run after
+that plus ClickHouse's 8-minute clean-up (`old_parts_lifetime`). Langfuse
+deletes asynchronously, so a backlog or an outage can carry deletion past
+day 30; do not promise a fixed deletion date.
+
+**User notice** (agree it with the data protection officer):
+
+> JüNA records a diagnostic trace for each chat request. Each trace becomes
+> due for automatic deletion 30 days after the request starts. Cleanup runs
+> daily and can take several additional days to finish, or longer after an
+> outage.
+
+**`WARNING prune.overdue`** means a trace or score older than 31 days is
+still readable through the API. It can fire on the first run, when older data
+was already there, and it cannot confirm physical deletion. `prod errors`
+lists it.
+
+- **A trace that started before the cutoff goes as a whole,** later parts
+  and scores included. A long chat therefore loses its oldest traces first.
+- **Scores on no old trace** (on a chat only, written when a run ends before
+  it has a trace, or on a trace that never arrived) are deleted one by one.
+  Langfuse's worker takes about 2 minutes per score; there are few of them.
+- **Why two runs:** Langfuse's deletes only mark rows as deleted. Their text
+  stays on disk until the parts are rewritten, which may never happen on its
+  own for an old month. Each run therefore first rewrites what the previous
+  run deleted, then submits what is newly due.
+- **Why the expiry rule:** deleting a trace leaves its raw event file, because
+  one file holds several traces. MinIO's expiry runs in the background; its
+  timing on the server has not been measured.
+- **ClickHouse's own logs:** several hold query or error text with no expiry.
+  Langfuse reads only the query log, so it is kept 30 days and every other log
+  table is switched off. The daily run drops leftovers of exactly those tables,
+  including numbered copies such as `query_log_0`; no manual step is needed.
+- **Checking:** `sudo ./juena prod langfuse-prune --dry-run` counts what is
+  due and prints `prune.overdue` as defined above. A real run's
+  `prune.submitted …` lists requests, not finished deletions.
+- **Timer:** `langfuse-up` installs `juena-langfuse-prune.timer` (daily at 03:30,
+  catching up after downtime), pointed at the installation's env file, and
+  sets the expiry rule. `langfuse-down` disables the timer only once the stack
+  is down. Output goes to the journal as `juena-langfuse-prune`; failures
+  (`ERROR prune.failed`) and `prune.overdue` show in `sudo ./juena prod errors`.
+- **The timer runs this checkout's `./juena` as root.** Only administrators
+  may be able to write to the checkout and its parent directories.
+- **Backups** of the Langfuse volumes have their own retention: decide it
+  separately, since they keep data past 30 days.
+- **Test:** `JUENA_LANGFUSE_RETENTION_STACK=1 pytest tests/test_langfuse_retention_stack.py`
+  starts its own disposable stack (never production's names), runs the daily
+  job and follows the old data's original ClickHouse files until they are gone.
 
 ## Development
 

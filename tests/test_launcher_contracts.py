@@ -552,6 +552,8 @@ def _overlay_tags() -> dict[str, str]:
             if "langfuse" in path and not service.startswith("langfuse-"):
                 service = f"langfuse-{service}"
             tags[service] = settings["logging"]["options"]["tag"]
+    # Not a container: the prune timer's SyslogIdentifier (see the langfuse-up test).
+    tags["langfuse-prune"] = "juena-langfuse-prune"
     return tags
 
 
@@ -602,6 +604,8 @@ def test_errors_cover_every_service_and_the_sandbox_without_compose(tmp_path: Pa
         "2026-12-14 - juena_core.server.api.endpoints - WARNING - model.call_failed operation=stream",
         # Langfuse is missing runs.
         "2026-12-15 - juena.server.tracing - WARNING - tracing.export_failed spans=12 [req=- user=-]",
+        # Langfuse is not deleting what pruning asked it to.
+        "WARNING prune.overdue traces=3 scores=0 before=2026-11-14T03:30:00.000Z",
         "2026-12-14 - juena_core.server.service - ERROR - request.failed method=GET",
         "Traceback (most recent call last):",
         "2026/12/14 [crit] 21#21: SSL_do_handshake() failed",
@@ -678,14 +682,22 @@ def _langfuse_launcher(tmp_path: Path, *, root: bool = True) -> dict:
     (tmp_path / "deploy/langfuse").mkdir(parents=True)
     shutil.copy(ROOT / "deploy/langfuse/setup.py", tmp_path / "deploy/langfuse/setup.py")
     shutil.copy(ROOT / "deploy/langfuse/env.example", tmp_path / "deploy/langfuse/env.example")
+    shutil.copy(ROOT / "deploy/langfuse/prune.mjs", tmp_path / "deploy/langfuse/prune.mjs")
     env["PROD_LANGFUSE_ENV_FILE"] = str(tmp_path / "langfuse.env")
+    env["PROD_SYSTEMD_DIR"] = str(tmp_path / "systemd")
+    (tmp_path / "systemd").mkdir()
     (tmp_path / "bin/docker").write_text('''#!/bin/sh
 printf '%s\\n' "$*" >> "$COMMAND_LOG"
 case "$*" in
   *'config --environment') printf 'ENVIRONMENT=production\\nJUENA_PUBLIC_URL=%s\\n' "${TEST_PUBLIC_URL:-https://juena.example}" ;;
   'volume ls '*) printf '%b' "${TEST_VOLUMES:-}" ;;
+  *' exec -T '*) cat > "$COMMAND_LOG.stdin"; exit "${TEST_EXEC_FAILURE:-0}" ;;
+  *' down') exit "${TEST_DOWN_FAILURE:-0}" ;;
 esac
 ''')
+    for name in ("systemctl", "journalctl"):
+        (tmp_path / "bin" / name).write_text('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$COMMAND_LOG"\n')
+        (tmp_path / "bin" / name).chmod(0o755)
     (tmp_path / "bin/id").write_text(f"#!/bin/sh\necho {0 if root else 1000}\n")
     (tmp_path / "bin/id").chmod(0o755)
     return env
@@ -704,7 +716,7 @@ def _env_values(path: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("command", [["langfuse-setup", "admin@fz-juelich.de"], ["langfuse-up"],
-                                     ["langfuse-down"], ["langfuse-status"]])
+                                     ["langfuse-down"], ["langfuse-status"], ["langfuse-prune"]])
 def test_langfuse_commands_are_for_root_only(tmp_path: Path, command: list[str]) -> None:
     env = _langfuse_launcher(tmp_path, root=False)
     result, commands = _langfuse_run(tmp_path, env, *command)
@@ -796,7 +808,75 @@ def test_langfuse_up_and_down_use_production_and_keep_its_data(tmp_path: Path) -
 
     result, commands = _langfuse_run(tmp_path, env, "langfuse-down")
     assert result.returncode == 0, result.stderr
-    assert commands.splitlines()[-1] == f"{project} down"
+    assert commands.splitlines()[-2:] == [f"{project} down", "systemctl disable --now juena-langfuse-prune.timer"]
+
+
+def test_a_failed_langfuse_down_keeps_pruning_scheduled(tmp_path: Path) -> None:
+    """If the stack may still be running, it still needs its daily pruning."""
+
+    env = _langfuse_launcher(tmp_path)
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
+    env["TEST_DOWN_FAILURE"] = "1"
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-down")
+    assert result.returncode != 0
+    assert "systemctl disable" not in commands
+
+
+def test_langfuse_up_expires_event_files_and_installs_the_daily_prune(tmp_path: Path) -> None:
+    """Deleting a trace leaves its raw event file; MinIO expires those itself."""
+
+    import json
+
+    env = _langfuse_launcher(tmp_path)
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-up")
+    assert result.returncode == 0, result.stderr
+
+    lines = commands.splitlines()
+    (expiry,) = [line for line in lines if " exec -T minio sh -euc " in line]
+    assert "MC_HOST_local=" in expiry and "mc ilm import local/langfuse" in expiry
+    assert "mc alias set" not in expiry, "the password would be in mc's arguments"
+    (rule,) = json.loads((tmp_path / "commands.stdin").read_text())["Rules"]
+    assert rule["Status"] == "Enabled" and rule["Filter"] == {"Prefix": "events/"}
+    assert rule["Expiration"] == {"Days": 30}
+
+    service = (tmp_path / "systemd/juena-langfuse-prune.service").read_text()
+    assert f'ExecStart="{tmp_path}/juena" prod langfuse-prune' in service
+    # The timer prunes the installation it was set up for, not the default path.
+    assert f'Environment="PROD_LANGFUSE_ENV_FILE={tmp_path / "langfuse.env"}"' in service
+    assert "SyslogIdentifier=juena-langfuse-prune" in service
+    timer = (tmp_path / "systemd/juena-langfuse-prune.timer").read_text()
+    assert "Persistent=true" in timer and "OnCalendar=" in timer
+    assert lines[-2:] == ["systemctl daemon-reload", "systemctl enable --now juena-langfuse-prune.timer"]
+
+
+@pytest.mark.parametrize(("args", "dry_run"), [((), "false"), (("--dry-run",), "true")])
+def test_langfuse_prune_runs_the_script_in_the_web_container(tmp_path: Path, args, dry_run: str) -> None:
+    env = _langfuse_launcher(tmp_path)
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-prune", *args)
+
+    assert result.returncode == 0, result.stderr
+    assert commands.splitlines()[-1] == (
+        f"compose -p juena-langfuse-prod -f deploy/langfuse/production.compose.yml --env-file {tmp_path / 'langfuse.env'}"
+        f" exec -T -e PRUNE_DAYS=30 -e PRUNE_DRY_RUN={dry_run} langfuse-web node --input-type=module -")
+    assert (tmp_path / "commands.stdin").read_text() == (ROOT / "deploy/langfuse/prune.mjs").read_text()
+
+
+def test_langfuse_prune_failure_shows_in_prod_errors(tmp_path: Path) -> None:
+    env = _langfuse_launcher(tmp_path)
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-prune")
+    assert result.returncode != 0, "no configuration"
+    assert "ERROR prune.failed" in result.stderr and " exec " not in commands
+
+    (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
+    env["TEST_EXEC_FAILURE"] = "1"
+    result, _ = _langfuse_run(tmp_path, env, "langfuse-prune")
+    assert result.returncode != 0
+    assert "ERROR prune.failed" in result.stderr
+
+    result, _ = _langfuse_run(tmp_path, env, "langfuse-prune", "--all")
+    assert result.returncode != 0 and "usage" in result.stderr
 
 
 @pytest.mark.parametrize("installed", [False, True])
