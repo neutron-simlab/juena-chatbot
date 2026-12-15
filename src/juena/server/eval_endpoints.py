@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends
 from juena_core.agents.specialist_runtime import load_markdown
 from juena_core.server.identity import Principal
 
+from juena.core.config import global_config
 from juena.core.paths import repo_root
 from juena.indexing.rag_index import build_search_index
 from juena.indexing.repo_config import repository_scope
@@ -65,17 +66,21 @@ def build(user: Principal = Depends(session_principal)) -> dict[str, Any]:
         user: The signed-in user; any user of a development API may ask.
 
     Returns:
-        The build and prompt hashes; the scope; the catalogue the agent lists;
-        the directories `/repos` shows; and each configured clone's commit and
-        whether its working tree is clean.
+        The build and prompt hashes; the scope; whether background research
+        runs; the catalogue the agent lists and the commit its search index
+        holds per repository; the directories `/repos` shows; and each
+        configured clone's commit and whether its working tree is clean.
     """
 
     manager = RepoManager()
     cache = manager.cache_dir
+    index = build_search_index()
     return {
         **STARTED_WITH,
         "scope": sorted(repository_scope() or []) or None,
-        "catalogue": sorted(entry["repo_id"] for entry in build_search_index().catalogue()),
+        "background_research": global_config.BACKGROUND_RESEARCH,
+        "catalogue": sorted(entry["repo_id"] for entry in index.catalogue()),
+        "indexed": index.indexed_revisions(),
         "repos_dir": sorted(path.name for path in cache.iterdir() if path.is_dir()) if cache.is_dir() else [],
         "clones": {
             repo: {"revision": _git(manager.local_root(repo), "rev-parse", "HEAD"),

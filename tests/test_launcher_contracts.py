@@ -1038,11 +1038,12 @@ def test_eval_serve_limits_the_api_to_the_dataset_repositories(tmp_path: Path) -
     env = _launcher(tmp_path)
     shutil.copytree(ROOT / "eval", tmp_path / "eval")
     (tmp_path / "bin" / "uv").write_text(
-        '#!/bin/sh\nprintf "%s|%s|%s|%s|%s\\n" "$REPO_SCOPE" "$REPO_CACHE_DIR" "$RELOAD" "$LANGFUSE_BASE_URL" "$*"'
+        '#!/bin/sh\nprintf "%s|%s|%s|%s|%s|%s\\n" "$REPO_SCOPE" "$REPO_CACHE_DIR" "$RELOAD" "$BACKGROUND_RESEARCH"'
+        ' "$LANGFUSE_BASE_URL" "$*"'
         ' >> "$COMMAND_LOG"\n')
     result = subprocess.run([str(tmp_path / "juena"), "eval-serve"], env=env, capture_output=True, text=True,
                             check=False)
     assert result.returncode == 0, result.stderr
     repos = sorted({json.loads(line)["repo"] for line in (ROOT / "eval/software-repos.jsonl").read_text().splitlines()})
     assert (tmp_path / "commands").read_text().splitlines() == [
-        f"{','.join(repos)}|{tmp_path}/data/eval-repos|false|http://localhost:3000|run main.py"]
+        f"{','.join(repos)}|{tmp_path}/data/eval-repos|false|false|http://localhost:3000|run main.py"]

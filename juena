@@ -376,9 +376,12 @@ cmd_eval_serve() { ## Run the dev API on only the eval/ repositories, for eval-r
     [ -f .env ] || die ".env is missing. Run 'juena env' first."
     REPO_SCOPE="$(eval_scope)"
     [ -n "$REPO_SCOPE" ] || die "eval/software-repos.jsonl names no repositories."
-    # No reload: a restart would cut the answers being streamed. Traces go to
-    # the Langfuse eval-run reads, by the host's address, not the container's.
-    export REPO_SCOPE REPO_CACHE_DIR="$EVAL_REPO_CACHE_DIR" RELOAD=false LANGFUSE_BASE_URL="$LANGFUSE_URL"
+    # No reload: a restart would cut the answers being streamed. No background
+    # research: the questions are answered in the foreground, and research the
+    # development database has queued is not this server's. Traces go to the
+    # Langfuse eval-run reads, by the host's address, not the container's.
+    export REPO_SCOPE REPO_CACHE_DIR="$EVAL_REPO_CACHE_DIR" RELOAD=false BACKGROUND_RESEARCH=false \
+        LANGFUSE_BASE_URL="$LANGFUSE_URL"
     cmd_run "$@"
 }
 
@@ -386,7 +389,7 @@ cmd_eval_serve() { ## Run the dev API on only the eval/ repositories, for eval-r
 # `juena eval-serve`, tracing into this Langfuse.
 cmd_eval_run() { ## Run eval/ questions through eval-serve as a Langfuse experiment (--check, --limit N)
     [ -f .env ] || die ".env is missing. Run 'juena env' first."
-    export JUENA_RAG_URL="http://127.0.0.1:${RAG_PORT:-8100}" REPO_CACHE_DIR="$EVAL_REPO_CACHE_DIR"
+    export REPO_CACHE_DIR="$EVAL_REPO_CACHE_DIR"
     uv run python scripts/eval_run.py --langfuse "$LANGFUSE_URL" "$@"
 }
 

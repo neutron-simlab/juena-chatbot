@@ -32,15 +32,20 @@ def test_the_build_reports_everything_the_agent_can_reach(tmp_path: Path, monkey
     monkeypatch.setenv("REPO_SCOPE", "public")
     configs = [RepoConfig(id="public", name="public", source=RepoSource(url="https://github.com/o/public"))]
     monkeypatch.setattr(eval_endpoints, "RepoManager", lambda: RepoManager(configs))
-    index = SimpleNamespace(catalogue=lambda: [{"repo_id": "public", "chunks": 1}])
+    index = SimpleNamespace(catalogue=lambda: [{"repo_id": "public", "chunks": 1}],
+                            indexed_revisions=lambda: {"public": "a" * 40})
     monkeypatch.setattr(eval_endpoints, "build_search_index", lambda: index)
+    monkeypatch.setattr(eval_endpoints.global_config, "BACKGROUND_RESEARCH", False)
 
     report = eval_endpoints.build(user=None)
 
     assert {"commit", "uncommitted", "supervisor_prompt", "software_prompt", "research_prompt"} <= set(report)
     assert all(len(report[name]) == 12 for name in eval_endpoints.PROMPTS)
     assert report["scope"] == ["public"]
+    assert report["background_research"] is False
     assert report["catalogue"] == ["public"]
+    # What the serving search holds, which the clone must match.
+    assert report["indexed"] == {"public": "a" * 40}
     assert report["repos_dir"] == ["leftover", "public"]
     assert report["clones"] == {"public": {"revision": head, "clean": False}}
 

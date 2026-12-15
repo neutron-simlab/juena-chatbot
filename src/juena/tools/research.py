@@ -18,6 +18,7 @@ from langgraph.types import Command
 
 from juena_core.log import get_logger
 from juena_core.agents.findings import crossing_files
+from juena.core.config import global_config
 from juena.research import jobs
 from juena.research.delivery import (
     current_findings,
@@ -132,6 +133,11 @@ def build_research_tools(
         objective: str,
         runtime: ToolRuntime,
     ) -> str:
+        if not global_config.BACKGROUND_RESEARCH:
+            return (
+                "Background research is off on this server. Delegate the task "
+                "with `task` and answer in this turn instead."
+            )
         if specialist not in specialist_names:
             return (
                 f"There is no specialist called '{specialist}'. "

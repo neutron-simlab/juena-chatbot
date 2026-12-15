@@ -256,6 +256,9 @@ class Config:
             "It issues sessions without verifying any identity."
         )
     AUTH_DEV_BYPASS = _auth_dev_bypass
+    # Off only for `juena eval-serve`: a foreground benchmark must neither run
+    # the research queued in the development database nor queue any.
+    BACKGROUND_RESEARCH = os.getenv("BACKGROUND_RESEARCH", "true").lower() == "true"
     SESSION_COOKIE_SECURE = (
         os.getenv(
             "SESSION_COOKIE_SECURE",
