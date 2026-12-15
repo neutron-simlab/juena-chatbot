@@ -181,6 +181,111 @@ Other commands:
 | `juena langfuse-down` | stop Langfuse; traces, login and keys are kept |
 | `juena langfuse-reset --confirm` | **delete** every trace, the login and the keys |
 
+## Evaluation (development)
+
+`juena eval-run` measures whether a change makes JüNA's answers better. It
+sends public questions with known answers through the running development API
+and records each run as a Langfuse experiment, so two runs, for example before
+and after a prompt change, can be compared side by side.
+
+- **Public questions only.** `eval/software-repos.jsonl` asks about public
+  repositories in `config/repositories.yaml`. Never copy production
+  conversations into a dataset: a dataset item is not pruned and outlives the
+  trace it came from.
+- **Pinned to the index.** Each question names the commit its repository was
+  indexed at, and the file and symbol that answer it. `--check` confirms both
+  against the index and the clone, and a run refuses to start if they differ.
+  After re-ingesting a repository, update its revision, and any moved file, in
+  the dataset.
+- **Development only.** The runner signs in through `/auth/dev-login`
+  (`AUTH_DEV_BYPASS=true`) and uses that user's saved Blablador key. JüNA must
+  trace into this Langfuse project: the runner reads JüNA's tool calls from
+  its trace.
+
+```bash
+./juena eval-run --check                 # the questions match the index and clones
+./juena eval-run --limit 2               # a quick try
+./juena eval-run --run-name baseline     # all questions
+```
+
+`--api` defaults to `http://127.0.0.1:8080`. While a native `juena run` serves
+an evaluation, don't edit Python files: the server reloads and cuts the answer
+off.
+
+Each question becomes one item of the run, in the dataset named after the file
+(`software-repos`):
+
+| Item | Holds |
+|---|---|
+| Input | `question` |
+| Expected output | `file` and `symbol` that answer it |
+| Output | `answer`; `evidence`, each tool JüNA called with its input and result, clipped to 4,000 characters; `models`; `chat`; `juena_traces` |
+
+The item's trace shares a session with JüNA's own trace (the chat id), so the
+full agent run is one click away.
+
+Scores the runner computes:
+
+| Score | 1 means | 0 means |
+|---|---|---|
+| `expected_file_consulted` | a tool call or result mentioned the expected file | retrieval never found it |
+| `expected_file_cited` | the answer names the expected file | the answer missed it; with `consulted` at 1, JüNA saw it and did not use it |
+| `cited_files_exist` | every file the answer cites exists at the indexed commit (a fraction) | the answer invented paths |
+
+Each run's metadata records the checkout `commit` (`+uncommitted` when `src/`
+has changes), hashes of the supervisor and software-specialist prompts
+(`supervisor_prompt`, `software_prompt`), and the indexed commit of each
+repository (`index_<repo>`). Compare runs only when their `index_*` values
+match.
+
+### The judge: is the answer supported by its evidence?
+
+The judge is a Langfuse evaluator that calls Blablador. Set it up once in the
+development project:
+
+1. **LLM connection:** Project settings → LLM Connections. Adapter `openai`,
+   name `blablador`, base URL `https://api.blablador.fz-juelich.de/v1`, a
+   dedicated Blablador key, never a personal chat key. Add the custom model
+   `alias-fast`. It returned the verdict both through tool calling and through
+   a JSON schema; `alias-large`'s JSON-schema request timed out.
+2. **Evaluator:** a custom evaluator named `supported`, model `alias-fast`, the
+   prompt in `eval/judge.md`, and a categorical score with the categories
+   `supported`, `partially_supported` and `unsupported`. Langfuse tests the
+   model against the score when the evaluator is saved. If that fails, try
+   another Blablador model.
+3. **Run it on experiments** of the `software-repos` dataset, mapping
+   `question` to the input (`$.question`), and `evidence` and `answer` to the
+   output (`$.evidence`, `$.answer`).
+
+The judge sends the question, evidence and answer to Blablador. All three
+concern public code.
+
+### Team labels, to check the judge
+
+Use the judge for decisions only once it agrees with people:
+
+1. Create a score config `supported_label`, categorical, with the same three
+   categories.
+2. Create an annotation queue with that config and add one run's item traces.
+3. Team members label each answer against its evidence.
+4. Compare the labels with the judge's verdicts for the same items. Review
+   every disagreement, especially answers whose cited file is real but does
+   not show the claim.
+
+### Comparing a prompt change
+
+1. Run the baseline: `./juena eval-run --run-name baseline-<commit>`.
+2. Change the prompt, for example
+   `src/juena/agents/specialists/software/AGENT.md`, restart the API, and run
+   again: `./juena eval-run --run-name candidate-<change>`.
+3. In Datasets → `software-repos` → Runs, select both runs and compare their
+   answers, scores, latency and tokens. Each run's `software_prompt` hash shows
+   which prompt it used.
+
+Langfuse's Playground and prompt experiments can try a revised prompt on a
+single model call first. `eval-run` measures the whole workflow, which changes
+to retrieval, routing or tools need.
+
 ## How the pieces connect
 
 - **Key pairs.** The chatbot's key pair must equal
