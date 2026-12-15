@@ -417,7 +417,8 @@ chat Postgres at 512 MiB, RAG at 768 MiB, pgvector at 1 GiB, and gateway at
 128 MiB. Ingestion has a separate 2 GiB limit. These are limits, not measured
 requirements. Keep the one-slot setting until workload measurements justify a
 change, schedule ingestion away from heavy interactive execution, and monitor
-peak usage, OOM events and swapping. Tracing remains off in the server template.
+peak usage, OOM events and swapping. Tracing remains off in the server template;
+production Langfuse and its port 8443 are described in [LANGFUSE.md](LANGFUSE.md#production-server).
 
 Back up both databases with compatible `pg_dump` tooling, the artifact and audit
 volumes, workspaces, configuration, the stable identity secret, and SAML keypair.

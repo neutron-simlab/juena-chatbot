@@ -147,6 +147,15 @@ writes to the host journal, eLabFTW's lines included: agree this with
 eLabFTW's owner, and read [SERVER.md](SERVER.md#logs-and-access) first. The
 logging change takes effect when the edge container is recreated.
 
+JüNA's production Langfuse ([LANGFUSE.md](LANGFUSE.md#production-server))
+needs two more changes in the installed files. Copy the second `server` block
+for port 8443 from `nginx.with-juena.conf` into the installed one. Copy the
+`ports` and `networks` lines from `compose.juena.yml` into the installed one.
+The edge then also listens on 8443 and joins the `juena-tracing-prod` network;
+eLabFTW's server is unchanged. JüNA's `prod up` creates that network: on a
+host without it, run `docker network create juena-tracing-prod` before the
+edge's next start.
+
 ## Proxy selection
 
 `PROD_PROXY_MODE=auto` selects shared mode when `/etc/juena-edge` exists and
