@@ -24,10 +24,12 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
 import threading
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
@@ -38,8 +40,10 @@ from typing import Any
 from langfuse import Langfuse, LangfuseOtelSpanAttributes as A
 from langfuse.langchain import CallbackHandler
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import Status
 
 from juena_core.log import current_request_id, get_logger, redact
@@ -59,16 +63,45 @@ logger = get_logger(__name__)
 
 _client: Langfuse | None = None
 _pseudonym_key: bytes | None = None
+#: Raw user id -> pseudonym, for the users whose runs may still be exported.
+_known_users: OrderedDict[str, str] = OrderedDict()
+_known_users_lock = threading.Lock()
+_KNOWN_USERS_MAX = 4096
 
 #: How often at most an export failure is logged.
 EXPORT_FAILURE_LOG_SECONDS = 60.0
 
 _PSEUDONYM = re.compile(r"[0-9a-f]{32}")
+#: A user id as JüNA writes it; replaced by its pseudonym wherever it appears.
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+#: Keys of the services users store in JüNA, which the journal's redaction
+#: does not know: Tavily, Context7, and Blablador (Helmholtz Codebase, i.e.
+#: GitLab, personal access tokens, with or without an instance prefix).
+_PROVIDER_KEY = re.compile(r"\b(tvly|ctx7sk|glpat)-[A-Za-z0-9_.-]{8,}")
+#: A JSON field whose string value is a credential, as the journal's redaction
+#: decides it for ``key=value`` text. Ids are left alone.
+_SECRET_FIELD = re.compile(
+    r"token|secret|passw(?:or)?d|api[_-]?key|apikey|session|cookie|authorization",
+    re.IGNORECASE,
+)
 #: An inline image, as a pasted message or a model's multimodal input holds it.
 _DATA_URI = re.compile(r"data:[A-Za-z0-9.+/-]+;base64,[A-Za-z0-9+/=]+")
-#: A long base64 run outside a data URI, as in an image content block.
+#: A long base64 run outside a data URI or an image block.
 _BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{256,}={0,2}")
+#: Content blocks that carry an image's bytes, in LangChain's, OpenAI's and
+#: Anthropic's shapes (Anthropic's bytes sit in a nested ``base64`` source).
+_IMAGE_BLOCKS = frozenset({"image", "image_url", "input_image", "media", "base64"})
+_IMAGE_FIELDS = ("base64", "data")
 IMAGE_REMOVED = "[image removed]"
+#: Resource attributes sent along: what produced the spans, nothing about the host.
+_RESOURCE_KEYS = frozenset({
+    "service.name",
+    "telemetry.sdk.language",
+    "telemetry.sdk.name",
+    "telemetry.sdk.version",
+    A.ENVIRONMENT,
+    A.RELEASE,
+})
 
 
 def _looks_binary(run: str) -> bool:
@@ -81,36 +114,74 @@ def _looks_binary(run: str) -> bool:
     )
 
 
+def _pseudonymized(match: re.Match[str]) -> str:
+    return _known_users.get(match.group(), match.group())
+
+
 def _clean_text(text: str) -> str:
-    """``text`` without images or credentials."""
+    """``text`` without images, credentials or raw user ids."""
 
     text = _DATA_URI.sub(IMAGE_REMOVED, text)
     text = _BASE64_RUN.sub(
         lambda match: IMAGE_REMOVED if _looks_binary(match.group()) else match.group(), text
     )
-    return redact(text)
+    text = _PROVIDER_KEY.sub(r"\1-[REDACTED]", redact(text))
+    return _UUID.sub(_pseudonymized, text)
+
+
+def _clean_tree(value: Any, field: str | None = None) -> Any:
+    """A parsed JSON value, cleaned leaf by leaf so it stays valid JSON.
+
+    Numbers and booleans are kept as they are, token counts included. A string
+    under a credential field is masked whole; any other string is cleaned as
+    text, or as JSON again if it holds JSON (a tool's structured output). An
+    image block keeps its type and loses its bytes, however few.
+    """
+
+    if isinstance(value, dict):
+        image = value.get("type") in _IMAGE_BLOCKS
+        return {
+            key: IMAGE_REMOVED
+            if image and key in _IMAGE_FIELDS and isinstance(item, str)
+            else _clean_tree(item, key)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_clean_tree(item, field) for item in value]
+    if isinstance(value, str):
+        if field is not None and _SECRET_FIELD.search(field) and not field.lower().endswith("id"):
+            return "[REDACTED]"
+        return _clean_string(value)
+    return value
+
+
+def _clean_string(text: str) -> str:
+    """A string attribute or JSON leaf: JSON cleaned as a tree, else as text."""
+
+    if text[:1] in ("{", "[", '"'):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            pass
+        else:
+            return json.dumps(_clean_tree(parsed), ensure_ascii=False)
+    return _clean_text(text)
 
 
 def _clean(value: Any) -> Any:
     if isinstance(value, str):
-        return _clean_text(value)
+        return _clean_string(value)
     if isinstance(value, (list, tuple)):
         return tuple(_clean(item) for item in value)
     return value
 
 
 def _kept(key: str, value: Any) -> bool:
-    """Whether an attribute may be sent at all.
-
-    The user appears only as the pseudonym `_run_tracing` sets. Core puts the
-    raw user id into the run config, and LangChain copies config values into
-    span metadata. Today the user id is not among the values copied, but that
-    is up to the libraries, so a copy is dropped should one appear.
-    """
+    """Whether an attribute may be sent at all: the user only as a pseudonym."""
 
     if key == A.TRACE_USER_ID:
         return isinstance(value, str) and _PSEUDONYM.fullmatch(value) is not None
-    return not key.endswith(".user_id")
+    return True
 
 
 class PrivateSpanExporter(SpanExporter):
@@ -185,17 +256,17 @@ class PrivateSpanExporter(SpanExporter):
 def _cleaned(span: ReadableSpan) -> ReadableSpan:
     """``span`` as it may be sent to Langfuse."""
 
-    attributes = {
-        key: _clean(value)
-        for key, value in (span.attributes or {}).items()
-        if _kept(key, value)
-    }
+    attributes = {key: _clean(value) for key, value in (span.attributes or {}).items()}
+    attributes = {key: value for key, value in attributes.items() if _kept(key, value)}
     description = span.status.description
+    scope = span.instrumentation_scope
     return ReadableSpan(
         name=_clean_text(span.name),
         context=span.context,
         parent=span.parent,
-        resource=span.resource,
+        resource=Resource(
+            {k: v for k, v in span.resource.attributes.items() if k in _RESOURCE_KEYS}
+        ),
         attributes=attributes,
         events=(),
         links=(),
@@ -206,7 +277,14 @@ def _cleaned(span: ReadableSpan) -> ReadableSpan:
         ),
         start_time=span.start_time,
         end_time=span.end_time,
-        instrumentation_scope=span.instrumentation_scope,
+        # Langfuse's SDK name, version and the project's public key, which is
+        # no secret: the SDK sends it in a header too.
+        instrumentation_scope=scope and InstrumentationScope(
+            scope.name,
+            scope.version,
+            scope.schema_url,
+            {k: v for k, v in (scope.attributes or {}).items() if k == "public_key"},
+        ),
     )
 
 
@@ -214,7 +292,8 @@ def user_pseudonym(user_id: str) -> str:
     """A stable keyed pseudonym of a user id.
 
     HMAC-SHA256 with ``LANGFUSE_PSEUDONYM_KEY``. Only someone holding the key
-    can link a pseudonym back to the user.
+    can link a pseudonym back to the user. The exporter replaces the raw id by
+    this pseudonym wherever it appears in a span.
 
     Args:
         user_id: The raw id.
@@ -229,7 +308,15 @@ def user_pseudonym(user_id: str) -> str:
     if _pseudonym_key is None:
         raise RuntimeError("start_langfuse() has not been called")
     digest = hmac.new(_pseudonym_key, f"user:{user_id}".encode(), hashlib.sha256)
-    return digest.hexdigest()[:32]
+    pseudonym = digest.hexdigest()[:32]
+    # Remembered so the exporter can replace the raw id wherever a run's spans
+    # repeat it: in metadata, paths, tool output.
+    with _known_users_lock:
+        _known_users[user_id] = pseudonym
+        _known_users.move_to_end(user_id)
+        while len(_known_users) > _KNOWN_USERS_MAX:
+            _known_users.popitem(last=False)
+    return pseudonym
 
 
 def build_client(

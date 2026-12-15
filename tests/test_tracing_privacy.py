@@ -7,9 +7,9 @@ images, and the raw user id. These tests hold that to the bytes. The real
 HTTP server that records every request the SDK makes. Chats run through core's
 real stream, upload and resume routes with the chatbot's own error mapper; a
 research job through the real runner. Each scenario checks that the text an
-administrator needs arrived, and that the planted key, image and user id did
-not -- span names, attributes, status descriptions, events, links and
-resource included.
+administrator needs arrived -- where an evaluator would read it, as valid JSON
+-- and that the planted keys, images and user id did not: span names,
+attributes, status descriptions, events, links, resource and scope included.
 """
 
 from __future__ import annotations
@@ -61,6 +61,14 @@ INGESTION_PATH = "/api/public/ingestion"
 OWNER = UUID("5f0c2d1e-7a44-4c1b-9e1f-3b2a6d8c9e01")
 #: A key as a user might paste it into a chat.
 KEY = "sk-juena9f3c2b7d41e8a6"
+#: Synthetic keys in the formats of the services users store in JüNA, put
+#: together at run time so secret scanners don't take them for real tokens.
+PROVIDER_KEYS = (
+    "tvly" + "-dev-4Fq9ZxR2mLp7Wc1T",
+    "ctx7sk" + "-1b9e2f4a-6c3d-4e8f-a7b2-9d0c5e1f3a6b",
+    "glpat" + "-Xy7Qm2Rk9Lp4Tz1Vn8Bw",
+    "codebase-glpat" + "-Hd5Fs8Jk2Lq9Wr3Yt6Np",
+)
 #: The smallest valid PNG, as a user could paste it into a message.
 PNG = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
@@ -68,7 +76,6 @@ PNG = (
 )
 #: A figure as a tool hands it to the model: bare base64 in a content block.
 FIGURE = base64.b64encode(bytes(range(256)) * 3).decode()
-FIGURE_PART = FIGURE[100:164]
 
 
 class _Recorder(BaseHTTPRequestHandler):
@@ -96,6 +103,8 @@ class _Sent:
     requests: list[tuple[str, dict[str, str], bytes]]
     spans: list[Any]
     scores: list[dict[str, Any]]
+    resources: list[dict[str, Any]]
+    scopes: list[tuple[str, dict[str, Any]]]
 
     def attributes(self, span: Any) -> dict[str, Any]:
         return {item.key: _value(item.value) for item in span.attributes}
@@ -136,18 +145,24 @@ def wire(monkeypatch):
 
     def sent() -> _Sent:
         client.flush()
-        spans, scores = [], []
+        spans, scores, resources, scopes = [], [], [], []
         for path, _headers, body in server.seen:
             if path == OTLP_PATH:
                 for resource_spans in ExportTraceServiceRequest.FromString(body).resource_spans:
+                    resources.append(
+                        {i.key: _value(i.value) for i in resource_spans.resource.attributes}
+                    )
                     for scope in resource_spans.scope_spans:
+                        scopes.append(
+                            (scope.scope.name, {i.key: _value(i.value) for i in scope.scope.attributes})
+                        )
                         spans.extend(scope.spans)
             elif path == INGESTION_PATH:
                 scores.extend(
                     event["body"] for event in json.loads(body)["batch"]
                     if event["type"] == "score-create"
                 )
-        return _Sent(list(server.seen), spans, scores)
+        return _Sent(list(server.seen), spans, scores, resources, scopes)
 
     yield sent
     client.shutdown()
@@ -178,6 +193,23 @@ def _assert_clean(
         assert attributes[A.TRACE_USER_ID] == user
         assert attributes[A.RELEASE] == "release-3f2a9c1"
         assert attributes[A.ENVIRONMENT] == "production"
+        for key in (A.OBSERVATION_INPUT, A.OBSERVATION_OUTPUT):
+            if key in attributes:
+                json.loads(attributes[key])  # still structured for an evaluator
+    for resource in sent.resources:
+        assert set(resource) <= {
+            "service.name", "telemetry.sdk.language", "telemetry.sdk.name",
+            "telemetry.sdk.version", A.ENVIRONMENT, A.RELEASE,
+        }
+    assert {name for name, _ in sent.scopes} == {"langfuse-sdk"}
+    assert all(set(attributes) == {"public_key"} for _, attributes in sent.scopes)
+
+
+def _output(sent: _Sent, name: str) -> Any:
+    """The parsed output of the last span called ``name``."""
+
+    [*_, span] = [s for s in sent.spans if s.name == name]
+    return json.loads(sent.attributes(span)[A.OBSERVATION_OUTPUT])
 
 
 def _trace_ids(sent: _Sent) -> set[str]:
@@ -268,7 +300,7 @@ def chat_app(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_completed_turn_arrives_in_full_without_the_key_in_it(wire, chat_app) -> None:
+async def test_a_completed_turn_arrives_in_full_without_the_keys_in_it(wire, chat_app) -> None:
     thread_id = str(uuid4())
     answer = AIMessage(
         content="Ada-Lovelace-7f3a's notes describe the beam alignment.",
@@ -278,17 +310,29 @@ async def test_a_completed_turn_arrives_in_full_without_the_key_in_it(wire, chat
     async with chat_app(graph) as client:
         response = await client.post(
             "/juena/stream",
-            json={"thread_id": thread_id, "message": f"Summarise Ada-Lovelace-7f3a's notes. My key is {KEY}"},
+            json={
+                "thread_id": thread_id,
+                "message": f"Summarise Ada-Lovelace-7f3a's notes. My keys: {KEY} {' '.join(PROVIDER_KEYS)}",
+            },
         )
 
     assert "beam alignment" in response.text
     sent = wire()
     _assert_clean(
         sent,
-        present=("Summarise Ada-Lovelace-7f3a's notes. My key is sk-[REDACTED]", "beam alignment"),
-        removed=(KEY,),
+        present=(
+            (
+                "Summarise Ada-Lovelace-7f3a's notes. My keys: sk-[REDACTED] tvly-[REDACTED] "
+                "ctx7sk-[REDACTED] glpat-[REDACTED] codebase-glpat-[REDACTED]"
+            ),
+        ),
+        removed=(KEY, *PROVIDER_KEYS),
         thread_id=thread_id,
     )
+    # What an evaluator reads: the run's final answer and its token counts.
+    final = _output(sent, "LangGraph")["messages"][-1]
+    assert final["content"] == "Ada-Lovelace-7f3a's notes describe the beam alignment."
+    assert final["usage_metadata"]["input_tokens"] == 1234
     assert _request_ids(sent) == {response.headers["x-request-id"]}
     assert _outcomes(sent) == [("completed", "stream")]
     [first_answer] = [s for s in sent.scores if s["name"] == "server_first_answer_seconds"]
@@ -323,15 +367,18 @@ async def test_a_pasted_image_is_neither_uploaded_nor_sent(wire, chat_app) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_figure_a_tool_returns_is_removed_and_the_rest_kept(wire, chat_app) -> None:
+async def test_a_figure_a_tool_returns_is_removed_and_its_evidence_kept(wire, chat_app) -> None:
+    """The one-pixel PNG, as a bare image block and as a data URI, beside the tool's text."""
+
     thread_id = str(uuid4())
 
     @tool
-    def plot_detector(run: str) -> list[dict[str, str]]:
+    def plot_detector(run: str) -> list[dict[str, Any]]:
         """Plot a detector run."""
         return [
-            {"type": "text", "text": f"Plot of detector run {run}"},
-            {"type": "image", "base64": FIGURE, "mime_type": "image/png"},
+            {"type": "text", "text": f"Peak at 2.1 meV in run {run} from /data/{OWNER}/runs"},
+            {"type": "image", "base64": PNG, "mime_type": "image/png"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}},
         ]
 
     call = AIMessage(
@@ -349,13 +396,13 @@ async def test_a_figure_a_tool_returns_is_removed_and_the_rest_kept(wire, chat_a
 
     assert "Here is the plot" in response.text
     sent = wire()
-    _assert_clean(
-        sent,
-        present=("Plot of detector run 77-b4c2", "Here is the plot", langfuse_tracing.IMAGE_REMOVED),
-        removed=(FIGURE_PART,),
-        thread_id=thread_id,
-    )
-    assert "plot_detector" in {span.name for span in sent.spans}
+    _assert_clean(sent, present=("Here is the plot",), removed=(PNG,), thread_id=thread_id)
+    # The evidence, where an evaluator reads it: the tool's output.
+    text, image, image_url = _output(sent, "plot_detector")["content"]
+    user = langfuse_tracing.user_pseudonym(str(OWNER))
+    assert text == {"type": "text", "text": f"Peak at 2.1 meV in run 77-b4c2 from /data/{user}/runs"}
+    assert image == {"type": "image", "base64": langfuse_tracing.IMAGE_REMOVED, "mime_type": "image/png"}
+    assert image_url == {"type": "image_url", "image_url": {"url": langfuse_tracing.IMAGE_REMOVED}}
 
 
 @pytest.mark.asyncio
@@ -619,21 +666,100 @@ def test_long_text_that_is_not_encoded_bytes_is_kept(text: str) -> None:
 
 def test_the_user_leaves_only_as_a_pseudonym(monkeypatch) -> None:
     monkeypatch.setattr(langfuse_tracing, "_pseudonym_key", b"k" * 32)
-    pseudonym = langfuse_tracing.user_pseudonym(str(OWNER))
+    user = langfuse_tracing.user_pseudonym(str(OWNER))
+    metadata = json.dumps({"configurable": {"user_id": str(OWNER), "thread_id": "t-1"}})
 
-    kept = _export(_span(**{A.TRACE_USER_ID: pseudonym, f"{A.OBSERVATION_METADATA}.thread_id": "t-1"}))
-    raw = _export(
+    sent = _export(
         _span(**{
-            A.TRACE_USER_ID: str(OWNER),
+            A.TRACE_USER_ID: user,
             f"{A.OBSERVATION_METADATA}.user_id": str(OWNER),
-            f"{A.TRACE_METADATA}.user_id": str(OWNER),
+            A.OBSERVATION_METADATA: metadata,
+            A.OBSERVATION_OUTPUT: f"wrote /data/{OWNER}/fit.png",
         })
     )
+    stranger = _export(_span(**{A.TRACE_USER_ID: str(uuid4())}))
 
-    assert dict(kept.attributes) == {
-        A.TRACE_USER_ID: pseudonym, f"{A.OBSERVATION_METADATA}.thread_id": "t-1"
+    assert dict(sent.attributes) == {
+        A.TRACE_USER_ID: user,
+        f"{A.OBSERVATION_METADATA}.user_id": user,
+        A.OBSERVATION_METADATA: json.dumps({"configurable": {"user_id": user, "thread_id": "t-1"}}),
+        A.OBSERVATION_OUTPUT: f"wrote /data/{user}/fit.png",
     }
-    assert dict(raw.attributes) == {}
+    assert dict(stranger.attributes) == {}  # a raw id never seen as a user is no pseudonym
+
+
+@pytest.mark.parametrize("key", [KEY, *PROVIDER_KEYS])
+def test_each_known_key_format_is_masked_in_prose(key: str) -> None:
+    sent = _export(_span(**{A.OBSERVATION_INPUT: f"please use {key} for this"}))
+
+    prefix = key.rsplit("-", 1)[0] if key.startswith("sk-") else key.split("-", 1)[0]
+    text = sent.attributes[A.OBSERVATION_INPUT]
+    assert key not in text
+    assert text.startswith("please use ") and text.endswith("-[REDACTED] for this")
+    assert prefix in text
+
+
+def test_structured_text_stays_valid_json_with_numbers_kept() -> None:
+    output = {
+        "messages": [{
+            "content": f"answer with {KEY}",
+            "usage_metadata": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+        }],
+        "api_key": "plain-looking-secret",
+        "session_id": "chat-1",
+        "tool_result": json.dumps({"hits": 2, "access_token": "abc", "text": "evidence"}),
+    }
+
+    sent = _export(_span(**{A.OBSERVATION_OUTPUT: json.dumps(output)}))
+
+    assert json.loads(sent.attributes[A.OBSERVATION_OUTPUT]) == {
+        "messages": [{
+            "content": "answer with sk-[REDACTED]",
+            "usage_metadata": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+        }],
+        "api_key": "[REDACTED]",
+        "session_id": "chat-1",
+        "tool_result": json.dumps({"hits": 2, "access_token": "[REDACTED]", "text": "evidence"}),
+    }
+
+
+def test_image_blocks_lose_their_bytes_whatever_their_size() -> None:
+    blocks = [
+        {"type": "image", "base64": PNG, "mime_type": "image/png"},
+        {"type": "image", "source_type": "base64", "data": PNG, "mime_type": "image/png"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}},
+        {"type": "text", "text": "kept"},
+    ]
+
+    sent = _export(_span(**{A.OBSERVATION_OUTPUT: json.dumps(blocks)}))
+
+    removed = langfuse_tracing.IMAGE_REMOVED
+    assert json.loads(sent.attributes[A.OBSERVATION_OUTPUT]) == [
+        {"type": "image", "base64": removed, "mime_type": "image/png"},
+        {"type": "image", "source_type": "base64", "data": removed, "mime_type": "image/png"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": removed}},
+        {"type": "text", "text": "kept"},
+    ]
+
+
+def test_only_what_produced_the_spans_is_sent_as_resource_and_scope() -> None:
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    span = _span()
+    span._resource = Resource({
+        "service.name": "juena", "host.name": "vm-17.fz-juelich.de", "service.instance.id": "x",
+        A.RELEASE: "r1",
+    })
+    span._instrumentation_scope = InstrumentationScope(
+        "langfuse-sdk", "4.17.0", None, {"public_key": "pk-lf-1", "extra": "y"}
+    )
+
+    sent = _export(span)
+
+    assert dict(sent.resource.attributes) == {"service.name": "juena", A.RELEASE: "r1"}
+    assert sent.instrumentation_scope.name == "langfuse-sdk"
+    assert dict(sent.instrumentation_scope.attributes) == {"public_key": "pk-lf-1"}
 
 
 @pytest.fixture
