@@ -363,6 +363,14 @@ cmd_langfuse_check() { ## Prove Langfuse stores traces sent with .env's keys
     uv run python scripts/langfuse_check.py "$LANGFUSE_URL"
 }
 
+# Development only: it signs in through AUTH_DEV_BYPASS. The API must be running
+# (`juena up` or `juena run`) and tracing into this Langfuse.
+cmd_eval_run() { ## Run eval/ questions through the dev API as a Langfuse experiment (--check, --limit N)
+    [ -f .env ] || die ".env is missing. Run 'juena env' first."
+    export JUENA_RAG_URL="http://127.0.0.1:${RAG_PORT:-8100}"
+    uv run python scripts/eval_run.py --langfuse "$LANGFUSE_URL" "$@"
+}
+
 cmd_langfuse_down() { ## Stop Langfuse, keeping its traces
     require_langfuse_env
     "${COMPOSE_LANGFUSE[@]}" down "$@"
