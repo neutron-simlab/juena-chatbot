@@ -596,6 +596,8 @@ def test_errors_cover_every_service_and_the_sandbox_without_compose(tmp_path: Pa
     pattern = commands.rstrip("\n").rsplit("[--grep] [", 1)[1][:-1]
     for line in (
         "2026-12-14 - juena_core.server.api.endpoints - WARNING - model.call_failed operation=stream",
+        # Langfuse is missing runs.
+        "2026-12-15 - juena.server.tracing - WARNING - tracing.export_failed spans=12 [req=- user=-]",
         "2026-12-14 - juena_core.server.service - ERROR - request.failed method=GET",
         "Traceback (most recent call last):",
         "2026/12/14 [crit] 21#21: SSL_do_handshake() failed",

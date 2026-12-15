@@ -886,7 +886,7 @@ OPENSANDBOX_UNIT=juena-opensandbox.service
 # a 5xx status: when the app is down, those may be the only trace. Not journal
 # priorities: Docker records everything a container writes to stderr as an
 # error.
-JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
+JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|tracing\.export_failed|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
 
 # Logs and accounts name users: only root reads them, so each read is a
 # recorded sudo event. Checked before any file or Docker access.
