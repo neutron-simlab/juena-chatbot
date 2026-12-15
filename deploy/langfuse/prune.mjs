@@ -1,43 +1,79 @@
-// Delete the production project's traces that started more than PRUNE_DAYS
-// days ago (deploy/LANGFUSE.md, "Retention"). Runs inside the langfuse-web
-// container, which holds the project's keys: `sudo ./juena prod langfuse-prune`.
-// A trace that started before the cutoff goes as a whole, later parts included.
+// Production Langfuse's 30-day retention (deploy/LANGFUSE.md, "Retention").
+// Runs daily inside the langfuse-web container, which holds the project's keys
+// and ClickHouse's credentials: `sudo ./juena prod langfuse-prune [--dry-run]`.
 const days = Number(process.env.PRUNE_DAYS);
 const dryRun = process.env.PRUNE_DRY_RUN === "true";
-const base = "http://127.0.0.1:3000/api/public";
-const keys = `${process.env.LANGFUSE_INIT_PROJECT_PUBLIC_KEY}:${process.env.LANGFUSE_INIT_PROJECT_SECRET_KEY}`;
-const headers = {
-    Authorization: `Basic ${Buffer.from(keys).toString("base64")}`,
-    "Content-Type": "application/json",
-};
+const basic = (user, password) => `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+const apiAuth = basic(process.env.LANGFUSE_INIT_PROJECT_PUBLIC_KEY, process.env.LANGFUSE_INIT_PROJECT_SECRET_KEY);
+const sqlAuth = basic(process.env.CLICKHOUSE_USER, process.env.CLICKHOUSE_PASSWORD);
 
 async function call(method, path, body) {
-    const response = await fetch(base + path, { method, headers, body: body && JSON.stringify(body) });
+    const response = await fetch(`http://127.0.0.1:3000/api/public${path}`, {
+        method, body: body && JSON.stringify(body),
+        headers: { Authorization: apiAuth, "Content-Type": "application/json" },
+    });
     if (!response.ok) throw new Error(`${method} ${path.split("?")[0]} answered ${response.status}`);
     return response.json();
 }
 
-try {
-    if (!Number.isInteger(days) || days < 1) throw new Error("PRUNE_DAYS must be a positive whole number");
-    // Fixed for the whole run, so every page asks about the same traces.
-    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
-    const traceIds = new Set();
+async function sql(query) {
+    const response = await fetch(process.env.CLICKHOUSE_URL, { method: "POST", body: query, headers: { Authorization: sqlAuth } });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`ClickHouse answered ${response.status} to ${query.split(" ").slice(0, 3).join(" ")}`);
+    return text.split("\n").filter(Boolean);
+}
+
+// The distinct values `pick` takes from every page of a cursor-paged list,
+// skipping items it returns nothing for.
+async function collect(path, filter, limit, pick) {
+    const found = new Set();
     let cursor;
     do {
-        const query = new URLSearchParams({ toStartTime: cutoff, fields: "core", limit: "1000" });
+        const query = new URLSearchParams({ ...filter, limit: String(limit) });
         if (cursor) query.set("cursor", cursor);
-        const page = await call("GET", `/v2/observations?${query}`);
-        for (const observation of page.data) traceIds.add(observation.traceId);
+        const page = await call("GET", `${path}?${query}`);
+        for (const item of page.data) {
+            const value = pick(item);
+            if (value !== undefined) found.add(value);
+        }
         cursor = page.meta?.cursor;
     } while (cursor);
+    return [...found];
+}
 
-    const ids = [...traceIds];
+try {
+    if (!Number.isInteger(days) || days < 1) throw new Error("PRUNE_DAYS must be a positive whole number");
+    // Fixed for the whole run, so every page asks about the same data.
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const before = `parseDateTime64BestEffort('${cutoff}', 3)`;
+    // ClickHouse keeps only the query log (clickhouse/system-logs.xml), which
+    // expires itself; other log tables are left from an earlier configuration.
+    const logTables = await sql("SELECT name FROM system.tables WHERE database = 'system'"
+        + " AND engine LIKE '%MergeTree' AND name != 'query_log'");
+    // Langfuse's deletes only mask rows; rewriting the parts removes the text
+    // from disk. So what the previous run deleted leaves the disk in this one.
+    const masked = await sql("SELECT DISTINCT table FROM system.parts WHERE database = currentDatabase() AND active AND has_lightweight_delete");
+    // A trace that started before the cutoff goes as a whole, later parts and scores included.
+    const traces = await collect("/v2/observations", { toStartTime: cutoff, fields: "core" }, 1000,
+        (observation) => observation.traceId);
+    const deleting = new Set(traces);
+    // Old scores on no such trace: on a chat only, or on a trace that never
+    // arrived. Langfuse deletes these one at a time, about 2 minutes each.
+    const scores = await collect("/v3/scores", { toTimestamp: cutoff, fields: "core,subject" }, 100,
+        (score) => (score.subject?.kind === "trace" && deleting.has(score.subject.id) ? undefined : score.id));
+
     if (!dryRun) {
-        for (let start = 0; start < ids.length; start += 1000) {
-            await call("DELETE", "/traces", { traceIds: ids.slice(start, start + 1000) });
-        }
+        for (const name of logTables) await sql(`DROP TABLE system.\`${name}\``);
+        for (const table of masked) await sql(`ALTER TABLE \`${table}\` APPLY DELETED MASK`);
+        // IDs only: the raw-file index and the accounting rows.
+        await sql(`ALTER TABLE blob_storage_file_log DELETE WHERE created_at < ${before}`);
+        await sql(`ALTER TABLE billable_events DELETE WHERE ingested_at < ${before}`);
+        for (const id of scores) await call("DELETE", `/scores/${encodeURIComponent(id)}`);
+        for (let start = 0; start < traces.length; start += 1000)
+            await call("DELETE", "/traces", { traceIds: traces.slice(start, start + 1000) });
     }
-    console.log(`prune.${dryRun ? "dry_run" : "completed"} traces=${ids.length} cutoff=${cutoff}`);
+    console.log(`prune.${dryRun ? "dry_run" : "completed"} traces=${traces.length} scores=${scores.length}`
+        + ` masked_tables=${masked.length} log_tables=${logTables.length} cutoff=${cutoff}`);
 } catch (error) {
     console.log(`ERROR prune.failed ${error.message}`);
     process.exit(1);

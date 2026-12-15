@@ -97,18 +97,25 @@ def test_clickhouse_logs_to_the_console_only() -> None:
     assert '<log remove="remove"/>' in logging and '<errorlog remove="remove"/>' in logging
 
 
-def test_clickhouse_keeps_its_own_log_tables_no_longer_than_the_traces() -> None:
-    """Langfuse reads none of them; the query log holds query text such as UI searches."""
+def test_clickhouse_keeps_only_the_query_log_and_for_30_days() -> None:
+    """Several log tables hold query or error text; Langfuse reads only the query log."""
 
     import xml.etree.ElementTree as ET
 
     mounts = {volume.split(":")[1]: volume.split(":")[0] for volume in _services()["clickhouse"]["volumes"]}
     assert mounts["/etc/clickhouse-server/config.d/juena-system-logs.xml"] == "./clickhouse/system-logs.xml"
     tables = ET.parse(ROOT / "deploy/langfuse/clickhouse/system-logs.xml").getroot()
-    removed = {table.tag for table in tables if table.get("remove") == "1"}
-    assert removed == {"trace_log", "text_log", "opentelemetry_span_log", "asynchronous_metric_log",
-                       "metric_log", "latency_log"}
     assert tables.find("query_log/ttl").text == "event_date + INTERVAL 30 DAY DELETE"
+    removed = {table.tag for table in tables if table.get("remove") == "1" and len(table) == 0}
+    # Every other log table ClickHouse 25.12's default config.xml defines, and latency_log.
+    assert removed == {
+        "query_thread_log", "query_views_log", "query_metric_log", "part_log", "trace_log",
+        "text_log", "metric_log", "latency_log", "error_log", "crash_log", "asynchronous_metric_log",
+        "asynchronous_insert_log", "background_schedule_pool_log", "processors_profile_log",
+        "opentelemetry_span_log", "instrumentation_trace_log", "iceberg_metadata_log",
+        "delta_lake_metadata_log", "backup_log", "s3queue_log", "blob_storage_log",
+        "aggregated_zookeeper_log", "zookeeper_connection_log"}
+    assert len(tables) == len(removed) + 1
 
 
 # --- port 8443 ----------------------------------------------------------------

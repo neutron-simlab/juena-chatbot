@@ -820,7 +820,9 @@ def test_langfuse_up_expires_event_files_and_installs_the_daily_prune(tmp_path: 
     assert result.returncode == 0, result.stderr
 
     lines = commands.splitlines()
-    assert any(" exec -T minio sh -euc " in line and "mc ilm import local/langfuse" in line for line in lines)
+    (expiry,) = [line for line in lines if " exec -T minio sh -euc " in line]
+    assert "MC_HOST_local=" in expiry and "mc ilm import local/langfuse" in expiry
+    assert "mc alias set" not in expiry, "the password would be in mc's arguments"
     (rule,) = json.loads((tmp_path / "commands.stdin").read_text())["Rules"]
     assert rule["Status"] == "Enabled" and rule["Filter"] == {"Prefix": "events/"}
     assert rule["Expiration"] == {"Days": 30}
@@ -848,6 +850,10 @@ def test_langfuse_prune_runs_the_script_in_the_web_container(tmp_path: Path, arg
 
 def test_langfuse_prune_failure_shows_in_prod_errors(tmp_path: Path) -> None:
     env = _langfuse_launcher(tmp_path)
+    result, commands = _langfuse_run(tmp_path, env, "langfuse-prune")
+    assert result.returncode != 0, "no configuration"
+    assert "ERROR prune.failed" in result.stderr and " exec " not in commands
+
     (tmp_path / "langfuse.env").write_text("LANGFUSE_NEXTAUTH_URL=https://juena.example:8443\n")
     env["TEST_EXEC_FAILURE"] = "1"
     result, _ = _langfuse_run(tmp_path, env, "langfuse-prune")

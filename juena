@@ -51,7 +51,7 @@ PROD_EDGE_DIR="${PROD_EDGE_DIR:-/etc/juena-edge}"
 # the chatbot sends traces and the gateway serves its UI on port 8443.
 PROD_LANGFUSE_ENV_FILE="${PROD_LANGFUSE_ENV_FILE:-/etc/juena/langfuse.env}"
 PROD_TRACING_NETWORK=juena-tracing-prod
-# Traces, raw event files and ClickHouse's query log are kept this long.
+# Langfuse's traces, scores and raw event files are kept this long.
 LANGFUSE_RETENTION_DAYS=30
 PROD_SYSTEMD_DIR="${PROD_SYSTEMD_DIR:-/etc/systemd/system}"
 COMPOSE_LANGFUSE_PROD=(docker compose -p juena-langfuse-prod -f "$LANGFUSE_DIR/production.compose.yml" --env-file "$PROD_LANGFUSE_ENV_FILE")
@@ -924,8 +924,9 @@ cmd_prod_langfuse_up() { ## Start production Langfuse (UI on port 8443 of JüNA'
         || die "production Langfuse did not become healthy; see 'sudo ./juena prod journal langfuse-web'"
     # A raw event file holds a whole upload, several traces' text, so deleting
     # a trace leaves it: these files expire on their own instead.
+    # The password reaches mc through its environment, never its arguments.
     "${COMPOSE_LANGFUSE_PROD[@]}" exec -T minio sh -euc \
-        'mc alias set local http://127.0.0.1:9000 minio "$MINIO_ROOT_PASSWORD" >/dev/null; mc ilm import local/langfuse >/dev/null' \
+        'MC_HOST_local="http://minio:$MINIO_ROOT_PASSWORD@127.0.0.1:9000" mc ilm import local/langfuse >/dev/null' \
         <<<"{\"Rules\": [{\"ID\": \"juena-events\", \"Status\": \"Enabled\", \"Filter\": {\"Prefix\": \"events/\"}, \"Expiration\": {\"Days\": $LANGFUSE_RETENTION_DAYS}}]}" \
         || die "could not set the expiry of Langfuse's event files"
     install_langfuse_prune_timer
@@ -937,7 +938,7 @@ cmd_prod_langfuse_up() { ## Start production Langfuse (UI on port 8443 of JüNA'
 install_langfuse_prune_timer() {
     cat > "$PROD_SYSTEMD_DIR/juena-langfuse-prune.service" <<EOF
 [Unit]
-Description=Delete JueNA's Langfuse traces older than $LANGFUSE_RETENTION_DAYS days
+Description=Delete JueNA's Langfuse data older than $LANGFUSE_RETENTION_DAYS days
 
 [Service]
 Type=oneshot
@@ -977,7 +978,9 @@ cmd_prod_langfuse_status() { ## Show production Langfuse's services, health and 
     systemctl list-timers juena-langfuse-prune.timer --no-pager 2>/dev/null || true
 }
 
-cmd_prod_langfuse_prune() { ## Delete Langfuse traces that started over 30 days ago (--dry-run counts them)
+cmd_prod_langfuse_prune() { ## Delete Langfuse data older than 30 days (--dry-run counts it)
+    # Every failure, a missing configuration included, shows in 'prod errors'.
+    trap '[ "$?" -eq 0 ] || echo "ERROR prune.failed" >&2' EXIT
     require_langfuse_production langfuse-prune
     local dry_run=false
     case "$*" in
@@ -986,8 +989,7 @@ cmd_prod_langfuse_prune() { ## Delete Langfuse traces that started over 30 days 
         *) die "usage: sudo ./juena prod langfuse-prune [--dry-run]" ;;
     esac
     "${COMPOSE_LANGFUSE_PROD[@]}" exec -T -e PRUNE_DAYS="$LANGFUSE_RETENTION_DAYS" -e PRUNE_DRY_RUN="$dry_run" \
-        langfuse-web node --input-type=module - < "$REPO_ROOT/$LANGFUSE_DIR/prune.mjs" \
-        || { echo "ERROR prune.failed; is production Langfuse running?" >&2; exit 1; }
+        langfuse-web node --input-type=module - < "$REPO_ROOT/$LANGFUSE_DIR/prune.mjs"
 }
 
 # ---------------------------------------------------------------------------
