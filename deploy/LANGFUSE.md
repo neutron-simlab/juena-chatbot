@@ -184,33 +184,38 @@ Other commands:
 ## Evaluation (development)
 
 `juena eval-run` measures whether a change makes JüNA's answers better. It
-sends public questions with known answers through the running development API
-and records each run as a Langfuse experiment, so two runs, for example before
+sends public questions with known answers through a development API and
+records each run as a Langfuse experiment, so two runs, for example before
 and after a prompt change, can be compared side by side.
 
-- **Public questions only.** `eval/software-repos.jsonl` asks about public
-  repositories in `config/repositories.yaml`. Never copy production
-  conversations into a dataset: a dataset item is not pruned and outlives the
-  trace it came from.
+- **Public questions, public evidence.** `eval/software-repos.jsonl` asks
+  about public repositories in `config/repositories.yaml`. The API that
+  answers them is `juena eval-serve`: `REPO_SCOPE` limits its repository
+  catalogue, search and clones to the dataset's repositories, and its clones
+  live in their own directory (`data/eval-repos`), so `/repos` shows no
+  other. Never copy production conversations into a dataset: a dataset item
+  is not pruned and outlives the trace it came from.
 - **Pinned to the index.** Each question names the commit its repository was
-  indexed at, and the file and symbol that answer it. `--check` confirms both
-  against the index and the clone, and a run refuses to start if they differ.
-  After re-ingesting a repository, update its revision, and any moved file, in
-  the dataset.
-- **Development only.** The runner signs in through `/auth/dev-login`
-  (`AUTH_DEV_BYPASS=true`) and uses that user's saved Blablador key. JüNA must
-  trace into this Langfuse project: the runner reads JüNA's tool calls from
-  its trace.
+  indexed at, and the file and symbol that answer it. Before a run, the
+  runner asks the API (`GET /eval/build`) what it serves, and refuses to
+  start if the API can reach a repository outside the dataset, or if a clone
+  is not clean at the indexed commit. After re-ingesting a repository, update
+  its revision, and any moved file, in the dataset.
+- **Development only.** `/eval/build` exists only with `AUTH_DEV_BYPASS=true`.
+  The runner signs in through `/auth/dev-login` and uses that user's saved
+  Blablador key. The API must trace into this Langfuse project: the runner
+  reads JüNA's tool calls from its trace.
 
 ```bash
-./juena eval-run --check                 # the questions match the index and clones
-./juena eval-run --limit 2               # a quick try
-./juena eval-run --run-name baseline     # all questions
+SERVER_PORT=8181 ./juena eval-serve      # in one terminal; first start clones the repositories
+./juena eval-run --api http://127.0.0.1:8181 --check           # questions and API match the index
+./juena eval-run --api http://127.0.0.1:8181 --limit 2         # a quick try
+./juena eval-run --api http://127.0.0.1:8181 --run-name baseline
 ```
 
-`--api` defaults to `http://127.0.0.1:8080`. While a native `juena run` serves
-an evaluation, don't edit Python files: the server reloads and cuts the answer
-off.
+`eval-serve` runs without reload, so editing code does not cut an answer off;
+restart it to load a change. A run exits non-zero and names the questions
+that failed or were not run.
 
 Each question becomes one item of the run, in the dataset named after the file
 (`software-repos`):
@@ -219,24 +224,26 @@ Each question becomes one item of the run, in the dataset named after the file
 |---|---|
 | Input | `question` |
 | Expected output | `file` and `symbol` that answer it |
-| Output | `answer`; `evidence`, each tool JüNA called with its input and result, clipped to 4,000 characters; `models`; `chat`; `juena_traces` |
+| Output | `answer`; `evidence`, each tool JüNA called with its input and result, clipped to 4,000 characters; `consulted`, the files tools returned; `evidence_complete`; `models`, `model_calls`, `tokens` and `seconds` from JüNA's trace; `chat`; `juena_traces` |
 
 The item's trace shares a session with JüNA's own trace (the chat id), so the
-full agent run is one click away.
+full agent run is one click away. The experiment trace itself makes no model
+calls: JüNA's usage and duration are in the output, taken from JüNA's traces.
 
 Scores the runner computes:
 
 | Score | 1 means | 0 means |
 |---|---|---|
-| `expected_file_consulted` | a tool call or result mentioned the expected file | retrieval never found it |
+| `expected_file_consulted` | a tool returned the expected file: a successful read, a grep match or a search hit in the right repository | retrieval never returned it; a failed read does not count. No score when JüNA's trace was not complete within 3 minutes |
 | `expected_file_cited` | the answer names the expected file | the answer missed it; with `consulted` at 1, JüNA saw it and did not use it |
-| `cited_files_exist` | every file the answer cites exists at the indexed commit (a fraction) | the answer invented paths |
+| `expected_symbol_cited` | the answer names the expected function, class or subroutine | the answer named something else |
+| `cited_files_exist` | every file the answer cites exists at the indexed commit of its repository (a fraction) | the answer invented paths, or cited a repository outside the dataset |
 
-Each run's metadata records the checkout `commit` (`+uncommitted` when `src/`
-has changes), hashes of the supervisor and software-specialist prompts
-(`supervisor_prompt`, `software_prompt`), and the indexed commit of each
-repository (`index_<repo>`). Compare runs only when their `index_*` values
-match.
+Each run's metadata records what the API loaded, from `/eval/build`: its
+`commit` (`+uncommitted` when `src/` had changes), hashes of the supervisor,
+software and research prompts (`supervisor_prompt`, `software_prompt`,
+`research_prompt`), and the indexed commit of each repository
+(`index_<repo>`). Compare runs only when their `index_*` values match.
 
 ### The judge: is the answer supported by its evidence?
 
@@ -274,13 +281,24 @@ Use the judge for decisions only once it agrees with people:
 
 ### Comparing a prompt change
 
-1. Run the baseline: `./juena eval-run --run-name baseline-<commit>`.
+1. Run the baseline: `./juena eval-run --api … --run-name baseline-<commit>`.
 2. Change the prompt, for example
-   `src/juena/agents/specialists/software/AGENT.md`, restart the API, and run
-   again: `./juena eval-run --run-name candidate-<change>`.
+   `src/juena/agents/specialists/software/AGENT.md`, restart `eval-serve`, and
+   run again: `./juena eval-run --api … --run-name candidate-<change>`.
 3. In Datasets → `software-repos` → Runs, select both runs and compare their
-   answers, scores, latency and tokens. Each run's `software_prompt` hash shows
-   which prompt it used.
+   answers and scores. Compare `tokens`, `model_calls` and `seconds` from the
+   item outputs: the experiment traces' own latency and usage do not include
+   JüNA's model calls. Each run's `software_prompt` hash shows which prompt
+   the API loaded.
+
+For a repeatable comparison outside the UI, use the public API with the
+project's keys. Both endpoints need a time window:
+
+- `GET /api/public/experiments?fromStartTime=2026-12-01T00:00:00Z` lists the
+  runs: `id`, `name` (the run name), `itemCount`, `datasetId`.
+- `GET /api/public/experiment-items?experimentId=<id>&fromStartTime=…&fields=core,io,experimentMetadata,scores`
+  returns each item's `output` (answer, evidence, usage), its `scores`, and
+  the run's metadata (commit, prompt hashes, `index_*`).
 
 Langfuse's Playground and prompt experiments can try a revised prompt on a
 single model call first. `eval-run` measures the whole workflow, which changes
