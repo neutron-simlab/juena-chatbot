@@ -540,6 +540,67 @@ async def test_an_uploaded_capture_loses_its_cookies_and_keeps_its_results(wire,
 
 
 @pytest.mark.asyncio
+async def test_paged_upload_keeps_visible_evidence_across_cookie_boundaries(wire, chat_app) -> None:
+    thread_id = str(uuid4())
+    name = "beamtime-pages.json"
+    cookie = "synthetic-cookie-page-marker"
+    url = "https://beamtime.example.org/reference"
+    rows = ["{", f'  "url": "{url}",', '  "samples": [']
+    rows.extend(["    1,"] * (96 - len(rows)))
+    rows.extend(['    2],', '  "headers": [', '    {', f'      "value": "{cookie}",'])
+    assert len(rows) == 100  # The header name is only visible on the second page.
+    rows.extend(['      "name": "Cookie"', '    }],', '  "peak_meV": 2.1,', '  "counts": ['])
+    rows.extend(["    3,"] * (196 - len(rows)))
+    rows.extend(['    4],', '  "cookies": [', '    {', '      "name": "beamtime",'])
+    assert len(rows) == 200  # The cookie value is only visible on the third page.
+    rows.extend([f'      "value": "{cookie}"', '    }],', '  "summary": "fit converged"', "}"])
+    document = "\n".join(rows)
+    assert json.loads(document)["peak_meV"] == 2.1
+
+    model_pages = {}
+
+    class InspectModel(_Scripted):
+        def _generate(self, messages, *args, **kwargs):
+            for message in messages:
+                if message.type == "tool" and message.name == "read_file":
+                    model_pages[message.tool_call_id] = message.content
+            return super()._generate(messages, *args, **kwargs)
+
+    calls = [
+        AIMessage(content="", tool_calls=[{
+            "name": "read_file", "id": f"page-{offset}",
+            "args": {"file_path": f"{UPLOADS_PREFIX}{name}", "offset": offset},
+        }]) for offset in (0, 100, 200)
+    ]
+    graph = create_agent(
+        InspectModel(responses=[*calls, AIMessage(content="The peak is at 2.1 meV.")]),
+        tools=[], middleware=[FilesystemMiddleware(tools=["read_file"])], checkpointer=InMemorySaver(),
+    )
+    async with chat_app(graph) as client:
+        response = await client.post(
+            "/juena/stream_with_files", data={"thread_id": thread_id, "message": "Read all three pages."},
+            files={"attachments": (name, document.encode(), "application/json")},
+        )
+    assert "The peak is at 2.1 meV." in response.text
+    for offset in (0, 100, 200):
+        assert model_pages[f"page-{offset}"].split("\n", 1)[1] == "\n".join(rows[offset:offset + 100])
+
+    sent = wire()
+    _assert_clean(sent, present=(name,), removed=(cookie,), thread_id=thread_id)
+    pages = {}
+    for span in sent.spans:
+        if span.name == "read_file":
+            output = json.loads(sent.attributes(span)[A.OBSERVATION_OUTPUT])
+            header, page = output["content"].split("\n", 1)
+            pages[header] = page
+    assert len(pages) == 3
+    first, middle, last = (pages[model_pages[f"page-{n}"].split("\n", 1)[0]] for n in (0, 100, 200))
+    assert url in first and langfuse_tracing.WITHHELD in first
+    assert '"peak_meV": 2.1' in middle
+    assert langfuse_tracing.WITHHELD in last and '"summary": "fit converged"' in last
+
+
+@pytest.mark.asyncio
 async def test_a_question_and_its_answer_are_two_traces_of_one_session(wire, chat_app) -> None:
     thread_id = str(uuid4())
     ask = AIMessage(
@@ -883,6 +944,47 @@ def test_json_after_whitespace_is_still_cleaned_as_json() -> None:
     output = sent.attributes[A.OBSERVATION_OUTPUT]
     assert output.startswith("\n  ") and output.endswith("}\n")
     assert json.loads(output) == {"input_tokens": 23, "api_key": "[REDACTED]"}
+
+
+@pytest.mark.parametrize(
+    ("header", "body", "expected"),
+    [
+        ("lines 1-3 of 10 | next offset 3",
+         '{"headers":[{"value":"application/json","name":"Accept"},{"value":"private","name":"Cookie"}],',
+         '{"headers":[{"value":"application/json","name":"Accept"},{"value":"[REDACTED]","name":"Cookie"}],'),
+        ("lines 4-5 of 10 | next offset 5",
+         '{"name":"example","value":"opaque","success":true,"peak_meV":1.20e-3}',
+         '{"name":"[withheld: incomplete JSON context]","value":"[withheld: incomplete JSON context]",'
+         '"success":true,"peak_meV":1.20e-3}'),
+        ("lines 7-8 of 8", '"began on a different page", "unit":"meV"}',
+         '"[withheld: incomplete JSON context]", "unit":"meV"}'),
+        ("lines 7-8 of 8", 'suffix of a string", "unit":"meV"}',
+         '"[withheld: incomplete JSON context]", "unit":"meV"}'),
+        ("lines 1-2 of 8 | next offset 2", '{"unit":"meV",\n "note":"cut at separator',
+         '{"unit":"meV",\n "note":[withheld: incomplete JSON context]'),
+        ("lines 1-1 of 12 | truncated mid-line | 10 of 80 chars", '{"peak":12',
+         '{"peak":[withheld: incomplete JSON context]'),
+        ("lines 1-1 of 12 | truncated mid-line | 10 of 80 chars", '{"label":"abc',
+         '{"label":[withheld: incomplete JSON context]'),
+        ("lines 2-2 of 4 | next offset 2", r'scan with \"quoted\" label', '[withheld: incomplete JSON context]'),
+        ("lines 1-1 of 2 | truncated mid-line | 12 of 80 chars", 'def fit(x): ', 'def fit(x): '),
+        ("lines 4-5 of 10 | next offset 5", 'def fit(x):\n    return 2 * x', 'def fit(x):\n    return 2 * x'),
+    ],
+)
+def test_trace_preview_for_a_read_window(header, body, expected) -> None:
+    prefix = f"@@ {header} @@\n"
+    attr = A.OBSERVATION_OUTPUT
+    assert _export(_span(**{attr: prefix + body})).attributes[attr] == prefix + expected
+
+
+def test_legacy_upload_in_graph_state_keeps_its_lines_and_masks_the_cookie() -> None:
+    lines = ['{', '  "cookies": [', '    {"name":"demo","value":"synthetic cookie"}', '  ],', '  "peak_meV": 2.1', '}']
+    file = {"content": lines, "created_at": "t0", "modified_at": "t1"}
+    state = {"files": {"/inputs/uploads/archive.json": file}}
+    attr = A.OBSERVATION_INPUT
+    sent = _export(_span(**{attr: json.dumps(state)}))
+    stored = json.loads(sent.attributes[attr])["files"]["/inputs/uploads/archive.json"]
+    assert stored["content"] == [*lines[:2], '    {"name":"[REDACTED]","value":"[REDACTED]"}', *lines[3:]]
 
 
 def test_a_json_schema_does_not_cost_the_batch(export_warnings) -> None:

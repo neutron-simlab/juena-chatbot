@@ -131,10 +131,14 @@ span just before it leaves the process:
   the `value` of a `{"name": "Cookie", "value": ...}` pair, as in its
   `headers`. The rest of the file (URLs, status, response text) stays. A JSON
   file the model reads with `read_file` gets the same treatment below the
-  reader's `@@ … @@` status line, which is kept. **Limit:** `read_file` shows
-  100 lines at a time by default, and a window of a longer JSON file is not
-  valid JSON, so it is cleaned as text only: a cookie in a window of a long
-  HTTP capture stays readable.
+  reader's `@@ … @@` status line. For paginated JSON, the trace keeps the
+  line range, field names, complete numbers, booleans and nulls. It keeps a
+  string value when the visible structure establishes how to mask it. For
+  example, the first page can show a request URL and a later page can show a
+  numeric peak measurement. If the enclosing field or a header's name is on
+  another page, the trace shows `[withheld: incomplete JSON context]` for an
+  uncertain value. A number cut mid-line also gets this marker. The agent
+  receives the original pages.
   On top of that, the key formats of JüNA's own services are masked in any
   text: Tavily (`tvly-…`), Context7 (`ctx7sk-…`) and Blablador's Helmholtz
   Codebase tokens (`glpat-…`, also with an instance prefix). Free-form secrets

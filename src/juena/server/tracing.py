@@ -49,6 +49,7 @@ from juena_core.log import current_request_id, get_logger, redact
 from juena_core.tracing import RunReport, RunTracing, configure_tracing
 
 from juena.core.config import Config
+from juena.server.trace_read_pages import WITHHELD, render_json_page
 
 __all__ = [
     "PrivateSpanExporter",
@@ -103,7 +104,10 @@ REDACTED = "[REDACTED]"
 _JSON_WHITESPACE = " \t\n\r"
 #: The status line deepagents' ``read_file`` puts above the verbatim file,
 #: e.g. ``@@ lines 1-4 of 4 @@``; only notices come before it.
-_READ_HEADER = re.compile(r"^@@ [^\n]* @@\n", re.MULTILINE)
+_READ_HEADER = re.compile(
+    r"^@@ lines (?P<start>[0-9]+)-(?P<end>[0-9]+)(?: of (?P<total>[0-9]+))?"
+    r"(?P<details>(?: \| [^\n]*)?) @@\n", re.MULTILINE,
+)
 #: Resource attributes sent along: what produced the spans, nothing about the host.
 _RESOURCE_KEYS = frozenset({
     "service.name",
@@ -158,7 +162,19 @@ def _masked(value: Any) -> Any:
     return value
 
 
-def _clean_tree(value: Any, secret: bool = False) -> Any:
+def _field_mask(key: str, name: str | None, kind: str | None, complete: bool) -> str | None:
+    """Mask a string field using its containing object's visible name and type."""
+    if _secret_field(key) or (key == "value" and name is not None and _secret_field(name)):
+        return REDACTED
+    if key in _IMAGE_FIELDS and kind in _IMAGE_BLOCKS:
+        return IMAGE_REMOVED
+    if not complete and (key == "value" or key in _IMAGE_FIELDS):
+        # The deciding name or type may be outside the visible page.
+        return WITHHELD
+    return None
+
+
+def _clean_tree(value: Any, mask: str | None = None) -> Any:
     """A parsed JSON value, cleaned leaf by leaf so it stays valid JSON.
 
     Numbers and booleans are kept as they are, token counts included. Every
@@ -171,21 +187,42 @@ def _clean_tree(value: Any, secret: bool = False) -> Any:
     """
 
     if isinstance(value, dict):
-        kind = value.get("type")  # a JSON schema's "type" can be a list
-        image = isinstance(kind, str) and kind in _IMAGE_BLOCKS
         name = value.get("name")
-        named_secret = isinstance(name, str) and _secret_field(name)
+        kind = value.get("type")
+        name = name if isinstance(name, str) else None
+        kind = kind if isinstance(kind, str) else None
+        lines = _legacy_json_lines(value) if mask is None else None
         return {
-            key: IMAGE_REMOVED
-            if image and key in _IMAGE_FIELDS and isinstance(item, str)
-            else _clean_tree(item, secret or _secret_field(key) or (named_secret and key == "value"))
+            key: lines if key == "content" and lines is not None
+            else _clean_tree(item, mask or _field_mask(key, name, kind, True))
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_clean_tree(item, secret) for item in value]
+        return [_clean_tree(item, mask) for item in value]
     if isinstance(value, str):
-        return REDACTED if secret else _clean_string(value)
+        return mask if mask is not None else _clean_string(value)
     return value
+
+
+def _read_page(body: str, *, first: bool, last: bool, clipped: bool) -> str | None:
+    return render_json_page(
+        body, first=first, last=last, clipped=clipped,
+        field_mask=_field_mask, clean_string=_clean_string,
+    )
+
+
+def _legacy_json_lines(file: dict) -> list[str] | None:
+    """Older FileData stores a source line per element; clean it in document context."""
+    lines = file.get("content")
+    if not isinstance(lines, list) or "created_at" not in file or "modified_at" not in file:
+        return None
+    if not all(isinstance(line, str) for line in lines):
+        return None
+    source = "\n".join(lines)
+    if not source.lstrip(_JSON_WHITESPACE).startswith(("{", "[")):
+        return None
+    page = _read_page(source, first=True, last=True, clipped=False)
+    return page.split("\n") if page is not None else None
 
 
 def _clean_string(text: str) -> str:
@@ -198,7 +235,14 @@ def _clean_string(text: str) -> str:
 
     header = _READ_HEADER.search(text)
     if header is not None:
-        cleaned = _clean_json(text[header.end():])
+        body = text[header.end():]
+        first = header["start"] == "1"
+        clipped = "truncated mid-line" in header["details"]
+        last = header["total"] == header["end"] and not clipped
+        if first and last:
+            cleaned = _clean_json(body)
+        else:
+            cleaned = _read_page(body, first=first, last=last, clipped=clipped)
         if cleaned is not None:
             return _clean_text(text[:header.end()]) + cleaned
     cleaned = _clean_json(text)
