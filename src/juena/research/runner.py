@@ -21,7 +21,13 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from juena_core.agents.findings import FindingsMap, findings_delta, fingerprint
 from juena_core.agents.specialist_outcome import outcome_verified
-from juena_core.log import bind_log_context, get_logger, log_model_failure, set_log_user
+from juena_core.log import (
+    bind_log_context,
+    get_logger,
+    log_model_failure,
+    safe_error_fields,
+    set_log_user,
+)
 from juena_core.filesystem import get_filesystem
 
 from juena.core.personal_models import credential_error_message
@@ -29,7 +35,7 @@ from juena.research import jobs
 from juena.research.constants import DEFAULT_TIMEOUT_SECONDS, TIMEOUT_MESSAGE
 from juena.server.database.models import ResearchJob
 from juena_core.server.agent.runtime_model_middleware import RuntimeModelContext
-from juena_core.tracing import with_tracing
+from juena_core.tracing import RunOutcome, RunReport, RunTracing, attach_tracing, report_run
 
 logger = get_logger(__name__)
 
@@ -60,12 +66,33 @@ def _written_findings(result: dict[str, Any], seed: dict[str, Any]) -> FindingsM
     return findings_delta(seed, result.get("files"))
 
 
-async def _invoke(runnable: Any, job: ResearchJob) -> dict[str, Any]:
-    config = with_tracing(
+def _traced_config(job: ResearchJob) -> tuple[dict[str, Any], RunTracing | None]:
+    """The job's run config with the tracer attached, and what the tracer gave."""
+    return attach_tracing(
         {"configurable": {"thread_id": f"research:{job.id}"}},
         thread_id=job.thread_id,
         user_id=str(job.user_id),
     )
+
+
+def _report(tracing: RunTracing | None, outcome: RunOutcome, error: BaseException | None = None) -> None:
+    """Tell the tracer how the job ended.
+
+    Besides a provider failure, a timeout names its class, so the research
+    timeout rate can be told apart from other failures.
+    """
+    fields = safe_error_fields(error) if error is not None else {}
+    status = fields.get("status")
+    report_run(tracing, RunReport(
+        "research", outcome,
+        error_class=fields.get("error_class"),
+        status=status if isinstance(status, int) else None,
+    ))
+
+
+async def _invoke(runnable: Any, job: ResearchJob, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    if config is None:
+        config, _ = _traced_config(job)
     snapshot = await runnable.aget_state(config)
     if snapshot.created_at and not snapshot.next:
         # The graph finished, but the process died before recording its result.
@@ -113,13 +140,14 @@ async def _run_job(job_id: UUID) -> None:
                 return
             job, connection = claimed
             set_log_user(job.user_id)
+            config, tracing = _traced_config(job)
             try:
                 from juena_core.server.agent.registry import get_agent, get_agent_resources
 
                 await get_agent("juena")
                 build = get_agent_resources("juena").background_specialists[job.specialist]
                 runnable = build(checkpointer=AsyncPostgresSaver(connection))["runnable"]
-                result = await _invoke(runnable, job)
+                result = await _invoke(runnable, job, config)
                 package = _final_package(result)
                 if _is_result(package):
                     await jobs.finish(
@@ -129,6 +157,7 @@ async def _run_job(job_id: UUID) -> None:
                         findings=_written_findings(result, job.run_input["files"]),
                         base_findings=fingerprint(job.run_input["files"]),
                     )
+                    _report(tracing, "completed")
                 else:
                     await jobs.finish(
                         connection, job_id,
@@ -136,8 +165,14 @@ async def _run_job(job_id: UUID) -> None:
                         report=package.text.rstrip() if package else "",
                         error=NO_REPORT,
                     )
-            except TimeoutError:
+                    _report(tracing, "failed")
+            except TimeoutError as error:
                 await jobs.finish(connection, job_id, status="failed", error=TIMEOUT_MESSAGE)
+                _report(tracing, "failed", error)
+            except asyncio.CancelledError:
+                # Left active for the next process, which traces it anew.
+                _report(tracing, "cancelled")
+                raise
             except Exception as error:
                 safe_message = credential_error_message(error)
                 if safe_message is None:
@@ -145,6 +180,10 @@ async def _run_job(job_id: UUID) -> None:
                 else:
                     log_model_failure(logger, "research", error)
                 await jobs.finish(connection, job_id, status="failed", error=safe_message or str(error))
+                if safe_message is None:
+                    _report(tracing, "failed")
+                else:
+                    _report(tracing, "provider_failed", error)
     except Exception:
         # If the database connection was lost, neither checkpoints nor finish
         # can write through it. Leave the job available for the next poll.
