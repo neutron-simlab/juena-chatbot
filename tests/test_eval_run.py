@@ -136,8 +136,8 @@ def test_the_limit_must_be_a_positive_number(text: str) -> None:
 
 def _build(**changes) -> dict:
     build = {"commit": "c" * 40, "uncommitted": False, "supervisor_prompt": "s1", "software_prompt": "w1",
-             "research_prompt": "r1", "scope": ["r"], "catalogue": ["r"], "repos_dir": ["r"],
-             "clones": {"r": {"revision": "a" * 40, "clean": True}}}
+             "research_prompt": "r1", "scope": ["r"], "background_research": False, "catalogue": ["r"],
+             "indexed": {"r": "a" * 40}, "repos_dir": ["r"], "clones": {"r": {"revision": "a" * 40, "clean": True}}}
     return {**build, **changes}
 
 
@@ -150,6 +150,9 @@ def _build(**changes) -> dict:
     ({"catalogue": []}, "r: the API does not serve it"),
     ({"clones": {"r": {"revision": "b" * 40, "clean": True}}}, "r: the API's clone is at bbbbbbbbbbbb"),
     ({"clones": {"r": {"revision": "a" * 40, "clean": False}}}, "r: the API's clone has local changes"),
+    ({"scope": None}, "the API's repository scope is None"),
+    ({"scope": ["r", MARKER]}, "the API's repository scope is"),
+    ({"background_research": True}, "the API runs background research"),
 ])
 def test_the_api_must_reach_only_the_dataset_at_the_indexed_commit(changes: dict, problem: str | None) -> None:
     problems = eval_run.check_server(_build(**changes), [_case()], {"r": "a" * 40})
@@ -157,6 +160,15 @@ def test_the_api_must_reach_only_the_dataset_at_the_indexed_commit(changes: dict
         assert problems == []
     else:
         assert len(problems) == 1 and problem in problems[0]
+
+
+def test_the_apis_own_index_must_hold_the_dataset_revision(tmp_path: Path) -> None:
+    """The runner checks against what the API searches, not an index of its own."""
+
+    clone, head = _repo(tmp_path, {"pkg/models/mod.py": "def thing():\n    pass\n"})
+    served = _build(indexed={"r": "b" * 40}, clones={"r": {"revision": "b" * 40, "clean": True}})
+    problems = eval_run.check_cases([_case(revision=head)], served["indexed"], lambda repo: clone)
+    assert problems == [f"c: written against r@{head[:12]}, the index holds bbbbbbbbbbbb"]
 
 
 def test_a_run_records_the_apis_prompts_not_the_runners() -> None:
@@ -198,6 +210,23 @@ def test_the_expected_file_must_be_cited(answer: str, value: float) -> None:
 def test_the_expected_symbol_must_be_named(answer: str, value: float) -> None:
     score = eval_run.expected_symbol_cited(output={"answer": answer}, expected_output=EXPECTED)
     assert (score.name, score.value) == ("expected_symbol_cited", value)
+
+
+JOB = {"file": "MDANSE/Src/MDANSE/Framework/Jobs/MeanSquareDisplacement.py", "symbol": "MeanSquareDisplacement"}
+
+
+@pytest.mark.parametrize(("answer", "file", "symbol"), [
+    # The review's case: the right file, a fabricated function.
+    ("It is `compute_msd()` in `MDANSE/Src/MDANSE/Framework/Jobs/MeanSquareDisplacement.py`.", 1.0, 0.0),
+    ("It is `compute_msd()` in `Jobs/MeanSquareDisplacement.py`.", 1.0, 0.0),
+    ("It is `compute_msd()` in MeanSquareDisplacement.py.", 0.0, 0.0),
+    ("The `MeanSquareDisplacement` class in `Framework/Jobs/MeanSquareDisplacement.py`.", 1.0, 1.0),
+])
+def test_a_file_named_after_the_symbol_earns_only_file_credit(answer: str, file: float, symbol: float) -> None:
+    output = {"answer": answer}
+    cited = eval_run.expected_file_cited(output=output, expected_output=JOB, metadata={"repo": "mdanse"})
+    named = eval_run.expected_symbol_cited(output=output, expected_output=JOB)
+    assert (cited.value, named.value) == (file, symbol)
 
 
 def test_cited_files_must_exist_at_the_indexed_commit(tmp_path: Path) -> None:
@@ -286,36 +315,114 @@ class _Clock:
         self.now += seconds
 
 
-def test_a_late_tool_result_is_waited_for() -> None:
+def _polls(*results):
+    """A fetch that returns each result in turn, then the last one."""
+
+    remaining = list(results)
+
+    def fetch(*_):
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+    return fetch
+
+
+def test_a_late_tool_result_and_outcome_are_waited_for() -> None:
     """Two equal polls before JüNA's run has ended are not the end of it."""
 
+    grep = _tool("grep", {"pattern": "thing"}, "No matches found")
     read = _tool("read_file", {"file_path": "/repos/r/pkg/models/mod.py"}, READ_OK, start="3")
     own = {"traceId": "experiment", "type": "SPAN", "name": "task", "startTime": "0"}
-    polls = iter([
-        [own, _tool("grep", {"pattern": "thing"}, "No matches found")],
-        [own, _tool("grep", {"pattern": "thing"}, "No matches found")],
-        [own, _tool("grep", {"pattern": "thing"}, "No matches found"), read, _root()],
-    ])
-    last: list[dict] = []
-
-    def fetch() -> list[dict]:
-        nonlocal last
-        last = next(polls, last)
-        return last
-
+    rows = _polls([own, grep], [own, grep], [own, grep, read, _root()])
+    outcomes = _polls({}, {}, {}, {}, {"t1": "completed"})
     clock = _Clock()
-    found = eval_run.wait_for_evidence(fetch, "experiment", wait=60, poll=5, sleep=clock.sleep, clock=clock)
+    found = eval_run.wait_for_run(rows, outcomes, "experiment", wait=60, poll=5, sleep=clock.sleep, clock=clock)
     assert found["evidence_complete"] is True
-    assert found["juena_traces"] == ["t1"]
+    assert (found["juena_traces"], found["outcomes"]) == (["t1"], {"t1": "completed"})
     assert found["consulted"] == ["r/pkg/models/mod.py"]
 
 
 def test_a_trace_that_never_ends_is_marked_incomplete() -> None:
     clock = _Clock()
     rows = [_tool("grep", {"pattern": "thing"}, "No matches found")]
-    found = eval_run.wait_for_evidence(lambda: rows, None, wait=60, poll=5, sleep=clock.sleep, clock=clock)
+    found = eval_run.wait_for_run(lambda: rows, lambda traces: {}, None, wait=60, poll=5,
+                                  sleep=clock.sleep, clock=clock)
     assert found["evidence_complete"] is False
     assert clock.now == 60
+
+
+def test_a_run_that_failed_before_its_trace_is_not_waited_for() -> None:
+    clock = _Clock()
+    found = eval_run.wait_for_run(lambda: [], lambda traces: {"session": "provider_failed"}, None, wait=60,
+                                  poll=5, sleep=clock.sleep, clock=clock)
+    assert (found["outcomes"], clock.now) == ({"session": "provider_failed"}, 0)
+
+
+class _Agent:
+    """A chat that streams `frames`, then ends."""
+
+    def __init__(self, *frames) -> None:
+        self.frames = frames
+
+    def create_chat(self, *_, **__) -> None:
+        pass
+
+    def stream(self, *_, **__):
+        yield from self.frames
+
+
+INTERIM = SimpleNamespace(type="ai", content="Let me look at the repository first.")
+FINAL = SimpleNamespace(type="ai", content="`thing()` in pkg/models/mod.py.")
+
+
+def _run(outcomes: dict[str, str], traces=("t1",)) -> dict:
+    return {"juena_traces": list(traces), "outcomes": outcomes, "evidence_complete": True}
+
+
+def test_a_completed_run_gives_its_last_answer() -> None:
+    found = eval_run.ask(_Agent(INTERIM, FINAL), "q?", "chat", lambda: _run({"t1": "completed"}))
+    assert (found["answer"], found["chat"]) == (FINAL.content, "chat")
+
+
+@pytest.mark.parametrize(("frames", "outcomes", "problem"), [
+    # Paused for approval after an interim message.
+    ((INTERIM, {"type": "approval_required", "interrupt_id": "i"}), {"t1": "awaiting_approval"},
+     "ended awaiting_approval"),
+    ((INTERIM, {"type": "clarification_required", "interrupt_id": "i"}), {"t1": "awaiting_answer"},
+     "ended awaiting_answer"),
+    ((INTERIM,), {"t1": "cancelled"}, "ended cancelled"),
+    ((INTERIM,), {"t1": "failed"}, "ended failed"),
+    ((INTERIM,), {"t1": "provider_failed"}, "ended provider_failed"),
+    # The stream ended before its final frame, and no outcome ever arrived.
+    ((INTERIM,), {}, "reported no outcome"),
+    # A run that failed before it had a trace reports on the session.
+    ((), {"session": "provider_failed"}, "ended provider_failed"),
+])
+def test_only_a_completed_run_counts(frames: tuple, outcomes: dict, problem: str) -> None:
+    traces = ("t1",) if frames else ()
+    with pytest.raises(RuntimeError, match=problem):
+        eval_run.ask(_Agent(*frames), "q?", "chat", lambda: _run(outcomes, traces))
+
+
+def test_a_second_run_in_the_chat_must_also_complete() -> None:
+    with pytest.raises(RuntimeError, match="ended cancelled"):
+        eval_run.ask(_Agent(FINAL), "q?", "chat",
+                     lambda: _run({"t1": "completed", "t2": "cancelled"}, ("t1", "t2")))
+
+
+def test_outcomes_are_read_per_trace_and_for_the_session() -> None:
+    asked = []
+
+    class Api:
+        def get(self, path, params):
+            asked.append((path, params))
+            score = {"traceId": "t1"}.items() <= params.items()
+            data = [{"name": "outcome", "value": "completed"}, {"name": "server_first_answer_seconds",
+                                                                "value": 3.0}] if score else []
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
+
+    assert eval_run.run_outcomes(Api(), "chat", ["t1", "t2"]) == {"t1": "completed"}
+    assert asked == [("/v3/scores", {"traceId": "t1"}), ("/v3/scores", {"traceId": "t2"}),
+                     ("/v3/scores", {"sessionId": "chat"})]
 
 
 # --------------------------------------------------------------------------- #

@@ -6,13 +6,16 @@ would, so the run uses the real supervisor, specialists, tools and index. The
 API must be `juena eval-serve`: limited to the dataset's repositories.
 
 Before a run it checks the API's `/eval/build`: it may reach no repository
-outside the dataset, and it must serve every repository clean at the commit
-the index holds, which is the commit each question was written against. The
-run records that API's build and prompts.
+outside the dataset, run no background research, and must serve every
+repository clean at the commit its search index holds, which is the commit
+each question was written against. The run records that API's build and
+prompts.
 
-Per question, Langfuse then holds an experiment trace with the answer and the
-tool calls JüNA made, in the same session as JüNA's own full trace, plus the
-scores computed here. An LLM judge and team labels are added in Langfuse
+A question counts only when JüNA's run for it completed: an answer streamed
+before a pause, a cancellation or a failure fails the item. Per question,
+Langfuse then holds an experiment trace with the answer and the tool calls
+JüNA made, in the same session as JüNA's own full trace, plus the scores
+computed here. An LLM judge and team labels are added in Langfuse
 (deploy/LANGFUSE.md, "Evaluation").
 
 Usage: python scripts/eval_run.py [--check] [--limit N] [--run-name NAME] [DATASET]
@@ -116,17 +119,24 @@ def check_server(build: dict[str, Any], cases: list[Case], indexed: dict[str, st
     """Return why the API cannot run these cases, if it cannot.
 
     The questions are public, and so must be everything an answer can draw on:
-    the API may list, search, clone or show no repository outside the dataset.
-    And the files the agent reads must be the indexed commit, unmodified.
+    the API must be limited to the dataset's repositories, and may list,
+    search, clone or show no other. The files the agent reads must be the
+    commit its search index holds, unmodified. And it must run no background
+    research: each answer is the foreground turn's.
 
     Args:
         build: The API's `/eval/build` report.
         cases: The dataset.
-        indexed: The commit the index holds, by repository.
+        indexed: The commit the API's search index holds, by repository.
     """
 
     allowed = {case.repo for case in cases}
     problems = []
+    if build["scope"] != sorted(allowed):
+        problems.append(f"the API's repository scope is {build['scope']}, not the dataset's "
+                        "(serve it with `juena eval-serve`)")
+    if build["background_research"]:
+        problems.append("the API runs background research (serve it with `juena eval-serve`)")
     for name, reachable in (("catalogue", build["catalogue"]), ("configured repositories", build["clones"]),
                             ("/repos", build["repos_dir"])):
         if outside := sorted(set(reachable) - allowed):
@@ -165,11 +175,17 @@ def expected_file_cited(*, output: dict, expected_output: dict, metadata: dict, 
 
 
 def expected_symbol_cited(*, output: dict, expected_output: dict, **_: Any) -> Any:
-    """1 when the answer names the expected function, class or subroutine, else 0."""
+    """1 when the answer names the expected function, class or subroutine, else 0.
+
+    File paths are left out first: `MeanSquareDisplacement.py` names a file,
+    not the class in it.
+    """
 
     from langfuse import Evaluation
 
-    named = re.search(rf"(?<!\w){re.escape(expected_output['symbol'])}(?!\w)", output["answer"])
+    suffix = re.escape(Path(expected_output["file"]).suffix)
+    prose = re.sub(rf"[\w./-]*{suffix}(?!\w)", " ", CITED_PATH.sub(" ", output["answer"]))
+    named = re.search(rf"(?<!\w){re.escape(expected_output['symbol'])}(?!\w)", prose)
     return Evaluation(name="expected_symbol_cited", value=float(bool(named)))
 
 
@@ -316,26 +332,78 @@ def _finished(rows: list[dict]) -> bool:
     return bool(rows) and ended == {row["traceId"] for row in rows}
 
 
-def wait_for_evidence(fetch: Callable[[], list[dict]], exclude_trace: str | None, *,
-                      wait: float = EVIDENCE_WAIT_SECONDS, poll: float = EVIDENCE_POLL_SECONDS,
-                      sleep: Callable[[float], None] = time.sleep,
-                      clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
-    """Wait for JüNA's whole trace, then read it.
+def run_outcomes(api: httpx.Client, session: str, traces: list[str]) -> dict[str, str]:
+    """How each of JüNA's runs ended: the `outcome` score on each trace.
 
-    Complete means every trace's root has arrived and, one poll later, nothing
-    more has. Before that, the evidence is returned marked incomplete.
+    A run that failed before it had a trace has its outcome on the session.
+    """
+
+    found = {}
+    for key, params in [*((trace, {"traceId": trace}) for trace in traces), ("session", {"sessionId": session})]:
+        response = api.get("/v3/scores", params=params)
+        response.raise_for_status()
+        for score in response.json()["data"]:
+            if score["name"] == "outcome":
+                found[key] = str(score["value"])
+    return found
+
+
+def wait_for_run(fetch: Callable[[], list[dict]], outcomes: Callable[[list[str]], dict[str, str]],
+                 exclude_trace: str | None, *, wait: float = EVIDENCE_WAIT_SECONDS,
+                 poll: float = EVIDENCE_POLL_SECONDS, sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """Wait for JüNA's whole trace and how its run ended, then read both.
+
+    Complete means every trace's root has arrived, every trace has its
+    outcome, and, one poll later, nothing more has arrived. At the deadline
+    the evidence is returned marked incomplete.
     """
 
     deadline = clock() + wait
     previous = None
     while True:
         rows = [row for row in fetch() if row["traceId"] != exclude_trace]
-        if _finished(rows) and len(rows) == previous:
-            return juena_evidence(rows, complete=True)
-        if clock() >= deadline:
-            return juena_evidence(rows, complete=False)
+        traces = sorted({row["traceId"] for row in rows})
+        ended = outcomes(traces)
+        complete = _finished(rows) and len(rows) == previous and set(traces) <= ended.keys()
+        # A run that failed before it had a trace leaves nothing more to wait for.
+        if complete or (not rows and "session" in ended) or clock() >= deadline:
+            return {**juena_evidence(rows, complete=complete), "outcomes": ended}
         previous = len(rows) if _finished(rows) else None
         sleep(poll)
+
+
+def unfinished(run: dict[str, Any]) -> str | None:
+    """Why JüNA's run did not complete, or None. A question needs one completed turn.
+
+    An answer streamed before a pause, a cancellation or a failure is not one.
+    """
+
+    if ended := sorted(set(run["outcomes"].values()) - {"completed"}):
+        return f"JüNA's run ended {', '.join(ended)}"
+    if not run["juena_traces"] or not set(run["juena_traces"]) <= run["outcomes"].keys():
+        return "JüNA's run reported no outcome"
+    return None
+
+
+def ask(agent: Any, question: str, thread: str, read_run: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Ask one question in a new chat; return the answer and JüNA's run.
+
+    Raises:
+        RuntimeError: The run did not complete, or gave no answer.
+    """
+
+    agent.create_chat(thread, agent_id="juena", title="eval")
+    answer = ""
+    for frame in agent.stream(question, thread_id=thread):
+        if getattr(frame, "type", None) == "ai" and frame.content:
+            answer = frame.content
+    run = read_run()
+    if problem := unfinished(run):
+        raise RuntimeError(problem)
+    if not answer.strip():
+        raise RuntimeError("JüNA gave no answer")
+    return {"answer": answer, "chat": thread, **run}
 
 
 def run_metadata(build: dict[str, Any], cases: list[Case], indexed: dict[str, str]) -> dict[str, str]:
@@ -397,13 +465,9 @@ def main() -> int:
 
     from juena_core.server.identity import SESSION_COOKIE_NAME
 
-    from juena.indexing.rag_index import build_search_index
     from juena.indexing.repo_manager import RepoManager
 
     cases = load_cases(args.dataset)
-    # Only the dataset's repositories: a citation of any other counts as missing.
-    indexed = {repo: commit for repo, commit in build_search_index().indexed_revisions().items()
-               if repo in {case.repo for case in cases}}
     clone = RepoManager().local_root
     token = sign_in(args.api)
     response = httpx.get(f"{args.api}/eval/build", cookies={SESSION_COOKIE_NAME: token}, timeout=60)
@@ -412,10 +476,13 @@ def main() -> int:
         return 1
     response.raise_for_status()
     build = response.json()
+    # What the API's own search serves, for the dataset's repositories only: a
+    # citation of any other counts as missing.
+    indexed = {repo: commit for repo, commit in build["indexed"].items() if repo in {case.repo for case in cases}}
     if problems := check_cases(cases, indexed, clone) + check_server(build, cases, indexed):
         print("Cannot run:", *problems, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"{len(cases)} questions match the index, and the API serves exactly their repositories.")
+    print(f"{len(cases)} questions match the API's index, and the API serves exactly their repositories.")
     if args.check:
         return 0
 
@@ -444,15 +511,9 @@ def main() -> int:
         thread = str(uuid.uuid4())
         # The experiment trace joins JüNA's session, so one click shows both.
         with propagate_attributes(session_id=thread):
-            agent.create_chat(thread, agent_id="juena", title=f"eval {item.id}")
-            answer = ""
-            for frame in agent.stream(item.input["question"], thread_id=thread):
-                if getattr(frame, "type", None) == "ai" and frame.content:
-                    answer = frame.content
-            if not answer.strip():
-                raise RuntimeError("JüNA gave no answer")
-            evidence = wait_for_evidence(lambda: session_observations(api, thread), langfuse.get_current_trace_id())
-            return {"answer": answer, "chat": thread, **evidence}
+            own = langfuse.get_current_trace_id()
+            return ask(agent, item.input["question"], thread, lambda: wait_for_run(
+                lambda: session_observations(api, thread), lambda traces: run_outcomes(api, thread, traces), own))
 
     metadata = run_metadata(build, cases, indexed)
     try:
