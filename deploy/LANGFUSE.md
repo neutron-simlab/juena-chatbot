@@ -113,18 +113,40 @@ their arguments and results, file names and contents the model read, error
 messages, timings and token usage. `src/juena/server/tracing.py` cleans each
 span just before it leaves the process:
 
+- **Structure is kept.** Inputs and outputs that are JSON are cleaned field by
+  field and written back as JSON, so the question, the final answer, the
+  tool results and the token counts stay where an evaluator reads them.
 - **Credentials are masked** with the same redaction as the journal: `sk-`
   keys, `Bearer`/`Basic` credentials, credentials in URLs, cookies, SAML data,
-  and the values of token, secret, password and key fields. Free-form secrets
+  and the text values of token, secret, password, API key, session, cookie
+  and authorization fields (fields ending in `id` excepted; numbers, such as
+  token counts, are kept).
+  On top of that, the key formats of JüNA's own services are masked in any
+  text: Tavily (`tvly-…`), Context7 (`ctx7sk-…`) and Blablador's Helmholtz
+  Codebase tokens (`glpat-…`, also with an instance prefix). Free-form secrets
   it cannot recognise stay readable.
-- **Images are removed.** A pasted image, an image a tool returns, and any other
-  long base64 payload become `[image removed]`. The SDK's media upload is off.
-- **The user is a pseudonym.** HMAC-SHA256 of the user id with
-  `LANGFUSE_PSEUDONYM_KEY`. Losing or changing the key starts new pseudonyms,
-  and a user's old traces stop grouping with new ones. Without a key,
-  development makes one up at each start. The pseudonym does not hide who a
-  user is from someone who reads what they wrote.
-- **The chat keeps its thread id**, so a chat a user reports can be found.
+- **Images are removed.** Image content blocks lose their bytes whatever their
+  size (`image`, `image_url`, `input_image`, `media`, `base64` blocks). A data
+  URI and any other long base64 payload in plain text are removed too. Each
+  becomes `[image removed]`; the text next to an image stays. The SDK's media
+  upload is off.
+- **Which identity fields are protected:**
+
+  | Field | In Langfuse |
+  | --- | --- |
+  | User id: trace user, span metadata, any text or nested JSON value | A pseudonym: HMAC-SHA256 of the user id with `LANGFUSE_PSEUDONYM_KEY`. A span whose user id is not yet a pseudonym loses it |
+  | Chat (thread) id | Kept as it is: it is the session, so a chat a user reports can be found |
+  | Request id | Kept: it is the link to the journal |
+  | Process metadata (resource) | Only the service name, SDK name and version, environment and release. Host, process and container details are not sent |
+  | Instrumentation scope | Only the SDK name, version and Langfuse public key |
+  | Span events and links | Not sent |
+
+  A user id is replaced inside text once the user has run something in this
+  process; a user id of someone else that appears in text (a path, say) stays.
+  Losing or changing the key starts new pseudonyms, and a user's old traces
+  stop grouping with new ones. Without a key, development makes one up at
+  each start. The pseudonym does not hide who a user is from someone who
+  reads what they wrote.
 - **Scores, one set per run:**
   - `outcome`: `completed`, `awaiting_approval`, `awaiting_answer`,
     `cancelled`, `provider_failed` or `failed`. Its metadata names the
@@ -139,10 +161,23 @@ who can read them. Keep the UI reachable only by the administrators who can
 already read the chat database.
 
 `tests/test_tracing_privacy.py` checks this on the wire. It sends real runs
-through a recording server and checks that the text arrived and that planted
-keys, images and the raw user id did not. The runs are a chat turn, a pasted
-image, a figure from a tool, a provider failure, a failing tool, an upload, a
-question with its answer, and a research job.
+through a recording server and checks that the text arrived, still as valid
+JSON, and that planted keys, images and the raw user id did not. The runs are
+a chat turn, a pasted image, a figure from a tool, a provider failure, a
+failing tool, an upload, a question with its answer, and a research job.
+
+`tests/test_tracing_readback.py` runs one chat into a real Langfuse and reads
+it back through the API. It checks that the question, the final answer, the
+tool's evidence, the token counts and both scores are stored as structured
+fields, and that none of the planted keys, the image or the raw user id is.
+It is opt-in; point it at a disposable project:
+
+```bash
+JUENA_LANGFUSE_READBACK_URL=http://127.0.0.1:3000 \
+JUENA_LANGFUSE_READBACK_PUBLIC_KEY=pk-lf-... \
+JUENA_LANGFUSE_READBACK_SECRET_KEY=sk-lf-... \
+uv run --extra dev pytest tests/test_tracing_readback.py
+```
 
 ## What gets lost, and when
 
