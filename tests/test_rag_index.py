@@ -84,6 +84,7 @@ def index() -> RagVectorIndex:
     built = RagVectorIndex.__new__(RagVectorIndex)
     built._store = FakeStore()
     built._url = "http://testserver"
+    built._scope = None
     return built
 
 
@@ -214,9 +215,15 @@ def test_the_backend_is_juena_rag_when_a_url_is_configured(monkeypatch):
     monkeypatch.setattr(
         config_module.global_config, "JUENA_RAG_URL", "http://rag:8000", raising=False
     )
-    monkeypatch.setattr(rag_index, "RagVectorIndex", lambda url: f"rag at {url}")
+    monkeypatch.setattr(rag_index, "RagVectorIndex", lambda url, scope: f"rag at {url}, scope {scope}")
+    monkeypatch.delenv("REPO_SCOPE", raising=False)
 
-    assert rag_index.build_search_index() == "rag at http://rag:8000"
+    assert rag_index.build_search_index() == "rag at http://rag:8000, scope None"
+
+    monkeypatch.setenv("REPO_SCOPE", "jscatter, datreat")
+    assert rag_index.build_search_index() == (
+        f"rag at http://rag:8000, scope {frozenset({'jscatter', 'datreat'})}"
+    )
 
 
 def test_the_catalogue_reports_every_repository_with_its_chunk_count(index):
@@ -282,3 +289,52 @@ def test_the_repository_list_is_the_store_not_the_clone_directory(index):
         "datreat",
         "declared-only",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# REPO_SCOPE: an evaluation API reaches only the dataset's repositories
+# --------------------------------------------------------------------------- #
+
+MARKER = "internal-marker-7f3a"
+
+
+class StoreWithInternalRepo(FakeStore):
+    """A store that also holds an internal repository outside the scope."""
+
+    def list_sources(self):
+        return [*super().list_sources(), FakeSource(source_id=MARKER, chunk_count=99, active_revision="f" * 40)]
+
+
+@pytest.fixture
+def scoped(index) -> RagVectorIndex:
+    index._store = StoreWithInternalRepo(hits=[FakeHit(source_id="jscatter"), FakeHit(source_id=MARKER)])
+    index._scope = frozenset({"jscatter", "datreat"})
+    return index
+
+
+def test_a_scoped_index_lists_nothing_outside_its_scope(scoped):
+    assert scoped.repo_ids == ["jscatter", "datreat"]
+    assert [entry["repo_id"] for entry in scoped.catalogue()] == ["jscatter", "datreat"]
+    assert set(scoped.indexed_revisions()) == {"jscatter", "datreat"}
+    assert scoped.collection_count_existing(MARKER) is None
+
+
+def test_a_scoped_index_searches_nothing_outside_its_scope(scoped):
+    hits = scoped.search_many(["jscatter", MARKER], "fit", n_results=5)
+
+    assert scoped._store.calls[-1]["sources"] == ["jscatter"]
+    # Even a hit the store returns from elsewhere is dropped.
+    assert [hit["repo_id"] for hit in hits] == ["jscatter"]
+    calls = len(scoped._store.calls)
+    assert scoped.search(MARKER, "fit") == []
+    assert len(scoped._store.calls) == calls
+
+
+def test_the_repository_list_tool_never_names_an_out_of_scope_repository(scoped):
+    from juena.tools.repo_search import _list_indexed_repositories
+
+    class StubRepoManager:
+        def get_config(self, repo_id):
+            return None
+
+    assert MARKER not in _list_indexed_repositories(StubRepoManager(), scoped)

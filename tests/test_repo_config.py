@@ -68,3 +68,16 @@ def test_every_shipped_repository_says_how_it_is_split():
 
     assert entries
     assert unsplit == []
+
+
+def test_repo_scope_leaves_other_repositories_unconfigured(tmp_path: Path, monkeypatch):
+    """An evaluation API neither clones nor resolves a repository outside its scope."""
+    entries = [{"id": repo, "source": {"url": f"https://github.com/org/{repo}.git"}}
+               for repo in ("public-a", "public-b", "internal-marker-7f3a")]
+    p = tmp_path / "repos.yaml"
+    p.write_text(yaml.dump({"repositories": entries}))
+
+    monkeypatch.delenv("REPO_SCOPE", raising=False)
+    assert len(load_repo_configs(p)) == 3
+    monkeypatch.setenv("REPO_SCOPE", "public-a, public-b")
+    assert [cfg.id for cfg in load_repo_configs(p)] == ["public-a", "public-b"]
