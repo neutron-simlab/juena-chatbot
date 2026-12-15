@@ -135,18 +135,16 @@ def langfuse_capture(monkeypatch):
 
     public_key = f"pk-lf-test-{uuid4().hex}"
     monkeypatch.setattr(Config, "LANGFUSE_PUBLIC_KEY", public_key)
+    monkeypatch.setattr(Config, "LANGFUSE_SECRET_KEY", "sk-lf-test")
+    # Nothing listens here, so scores the tests record go nowhere.
+    monkeypatch.setattr(Config, "LANGFUSE_BASE_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(core_tracing, "_hook", None)
     monkeypatch.setattr(langfuse_tracing, "_client", None)
+    monkeypatch.setattr(langfuse_tracing, "_pseudonym_key", None)
 
+    # Through the privacy exporter: the spans are what would be sent.
     exporter = InMemorySpanExporter()
-    client = Langfuse(
-        public_key=public_key,
-        secret_key="sk-lf-test",
-        base_url="http://127.0.0.1:9",
-        tracing_enabled=True,
-        span_exporter=exporter,
-        tracer_provider=TracerProvider(),
-    )
+    client = langfuse_tracing.build_client(span_exporter=exporter, tracer_provider=TracerProvider())
     langfuse_tracing.start_langfuse(client)
     yield _LangfuseCapture(client, exporter)
     client.shutdown()
