@@ -269,19 +269,23 @@ in the development project:
    dedicated Blablador evaluation key, never a personal chat key. Add both
    models as custom models.
 2. **Evaluators:** `supported-alias-fast` and `supported-hzdr`, each with the
-   prompt in `eval/judge.md` and a categorical score with the categories
-   `supported`, `partially_supported` and `unsupported`. Langfuse tests the
-   model against the score when an evaluator is saved. `alias-fast` returned
-   the verdict through tool calling and a JSON schema; the HZDR model's
-   structured output has not been checked yet.
-3. **Run them on experiments** of the `software-repos` dataset, mapping
-   `question` to the input (`$.question`), and `evidence` and `answer` to the
-   output (`$.evidence`, `$.answer`).
+   prompt in `eval/judge.md`, a categorical score with the categories
+   `supported`, `partially_supported` and `unsupported`, and its model on the
+   `blablador` connection. Map `question` to the input (`$.question`), and
+   `evidence` and `answer` to the output (`$.evidence`, `$.answer`). Both
+   models return the verdict and its reasoning as structured output. Saving
+   an evaluator through the API does not test its model; judging does.
+3. **Evaluation rule:** enabled, with both evaluators, filtered to the
+   dataset (`datasetId`) and to root observations (`isRootObservation` is
+   true), so each item is judged once. A rule judges only experiments run
+   after it exists.
 
 Before trusting either judge, check that it returns `supported` for a
 grounded answer and `unsupported` for a deliberately fabricated one. Judging
 needs no new agent run: an experiment whose task returns a saved item's
-output is judged like any other.
+output is judged like any other. Read each verdict and its reasoning with
+`GET /api/public/v3/scores?traceId=<item trace>&fields=details` (`value` and
+`comment`).
 
 The judges send the question, evidence and answer to Blablador. All three
 concern public code.
