@@ -126,6 +126,10 @@ span just before it leaves the process:
   `signature`, such as a function's in a repository answer, is kept. The same
   rule applies whether the field is in JSON text or the SDK has written it
   as an attribute named after the field (`langfuse.observation.metadata.password`).
+  Everything textual inside such a field is masked, however deeply nested: an
+  HTTP archive's `cookies` list loses each cookie's name and value. So does
+  the `value` of a `{"name": "Cookie", "value": ...}` pair, as in its
+  `headers`. The rest of the file (URLs, status, response text) stays.
   On top of that, the key formats of JüNA's own services are masked in any
   text: Tavily (`tvly-…`), Context7 (`ctx7sk-…`) and Blablador's Helmholtz
   Codebase tokens (`glpat-…`, also with an instance prefix). Free-form secrets
@@ -189,7 +193,8 @@ uv run --extra dev pytest tests/test_tracing_readback.py
 ## What gets lost, and when
 
 - **A span that can't be cleaned** is left out, never sent uncleaned; the rest
-  of its batch is still sent, and it counts in `tracing.export_failed`.
+  of its batch is still sent, and it counts in `tracing.export_failed`. If no
+  span of a batch can be cleaned, nothing is sent and the export fails.
 - **Langfuse down.** Chats keep working. The SDK buffers spans in memory and
   retries for a while, but it does not store them on disk. Traces produced
   during a longer Langfuse outage can be lost. The journal says so, at most

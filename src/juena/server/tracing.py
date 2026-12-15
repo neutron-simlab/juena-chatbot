@@ -155,30 +155,33 @@ def _masked(value: Any) -> Any:
     return value
 
 
-def _clean_tree(value: Any, field: str | None = None) -> Any:
+def _clean_tree(value: Any, secret: bool = False) -> Any:
     """A parsed JSON value, cleaned leaf by leaf so it stays valid JSON.
 
-    Numbers and booleans are kept as they are, token counts included. A string
-    under a credential field is masked whole; any other string is cleaned as
-    text, or as JSON again if it holds JSON (a tool's structured output). An
-    image block keeps its type and loses its bytes, however few.
+    Numbers and booleans are kept as they are, token counts included. Every
+    string inside a credential field is masked, however deeply nested (an HTTP
+    archive's ``cookies`` is a list of name/value objects), and so is the
+    ``value`` of a ``{"name": <credential>, "value": ...}`` pair (its
+    headers). Any other string is cleaned as text, or as JSON again if it holds
+    JSON (a tool's structured output). An image block keeps its type and
+    loses its bytes, however few.
     """
 
     if isinstance(value, dict):
         kind = value.get("type")  # a JSON schema's "type" can be a list
         image = isinstance(kind, str) and kind in _IMAGE_BLOCKS
+        name = value.get("name")
+        named_secret = isinstance(name, str) and _secret_field(name)
         return {
             key: IMAGE_REMOVED
             if image and key in _IMAGE_FIELDS and isinstance(item, str)
-            else _clean_tree(item, key)
+            else _clean_tree(item, secret or _secret_field(key) or (named_secret and key == "value"))
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_clean_tree(item, field) for item in value]
+        return [_clean_tree(item, secret) for item in value]
     if isinstance(value, str):
-        if field is not None and _secret_field(field):
-            return REDACTED
-        return _clean_string(value)
+        return REDACTED if secret else _clean_string(value)
     return value
 
 
@@ -253,8 +256,9 @@ class PrivateSpanExporter(SpanExporter):
             spans: One batch from the span processor.
 
         Returns:
-            The wrapped exporter's result; FAILURE if sending raised. A span
-            that cannot be cleaned is left out and counted as failed.
+            The wrapped exporter's result; FAILURE if sending raised or no
+            span could be cleaned. A span that cannot be cleaned is left out
+            and counted as failed.
         """
 
         cleaned = []
@@ -264,10 +268,13 @@ class PrivateSpanExporter(SpanExporter):
             except Exception:  # noqa: BLE001, S110 - never sent uncleaned; counted below
                 pass
         dropped = len(spans) - len(cleaned)
-        try:
-            result = self._exporter.export(cleaned)
-        except Exception:  # noqa: BLE001 - an exporter fault must not reach the app
+        if spans and not cleaned:
             result = SpanExportResult.FAILURE
+        else:
+            try:
+                result = self._exporter.export(cleaned)
+            except Exception:  # noqa: BLE001 - an exporter fault must not reach the app
+                result = SpanExportResult.FAILURE
         if result is not SpanExportResult.SUCCESS:
             dropped = len(spans)
         if dropped:

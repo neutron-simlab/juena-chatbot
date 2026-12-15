@@ -785,6 +785,48 @@ def test_credential_fields_are_masked_however_the_sdk_writes_them() -> None:
     }
 
 
+def test_cookies_in_an_http_archive_are_masked_and_the_evidence_kept() -> None:
+    cookie = "s3ss10n-v4lue-ab12cd34"
+    entry = {
+        "request": {
+            "method": "GET",
+            "url": "https://beamtime.example.org/api/runs/77",
+            "cookies": [{"name": "beamtime", "value": cookie, "httpOnly": True}],
+            "headers": [
+                {"name": "Cookie", "value": f"beamtime={cookie}"},
+                {"name": "Accept", "value": "application/json"},
+            ],
+        },
+        "response": {
+            "status": 200,
+            "cookies": [{"name": "beamtime", "value": cookie, "expires": None}],
+            "content": {"mimeType": "application/json", "text": json.dumps({"peak_meV": 2.1})},
+        },
+    }
+
+    sent = _export(_span("read_file", **{A.OBSERVATION_OUTPUT: json.dumps({"log": {"entries": [entry]}})}))
+
+    output = sent.attributes[A.OBSERVATION_OUTPUT]
+    assert cookie not in output
+    [cleaned] = json.loads(output)["log"]["entries"]
+    assert cleaned == {
+        "request": {
+            "method": "GET",
+            "url": "https://beamtime.example.org/api/runs/77",
+            "cookies": [{"name": "[REDACTED]", "value": "[REDACTED]", "httpOnly": True}],
+            "headers": [
+                {"name": "Cookie", "value": "[REDACTED]"},
+                {"name": "Accept", "value": "application/json"},
+            ],
+        },
+        "response": {
+            "status": 200,
+            "cookies": [{"name": "[REDACTED]", "value": "[REDACTED]", "expires": None}],
+            "content": {"mimeType": "application/json", "text": json.dumps({"peak_meV": 2.1})},
+        },
+    }
+
+
 def test_json_after_whitespace_is_still_cleaned_as_json() -> None:
     text = "\n  " + json.dumps({"input_tokens": 23, "api_key": "plain-looking-secret"}) + "\n"
 
@@ -826,6 +868,20 @@ def test_a_span_that_cannot_be_cleaned_is_left_out_alone(monkeypatch, export_war
     assert result is SpanExportResult.SUCCESS
     assert [[span.name for span in batch] for batch in inner.batches] == [["model"]]
     assert export_warnings() == ["tracing.export_failed spans=1"]
+
+
+def test_a_batch_none_of_which_can_be_cleaned_is_a_failed_export(monkeypatch, export_warnings) -> None:
+    def broken(span: ReadableSpan) -> ReadableSpan:
+        raise TypeError("unexpected structure")
+
+    monkeypatch.setattr(langfuse_tracing, "_cleaned", broken)
+    inner = _Collect()
+
+    result = langfuse_tracing.PrivateSpanExporter(inner).export([_span("odd"), _span("odder")])
+
+    assert result is SpanExportResult.FAILURE
+    assert inner.batches == []
+    assert export_warnings() == ["tracing.export_failed spans=2"]
 
 
 def test_a_run_owner_stays_known_however_many_users_follow(monkeypatch) -> None:
