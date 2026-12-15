@@ -875,7 +875,7 @@ async def test_a_provider_failure_is_logged_with_the_job_and_owner_but_not_its_t
     outcomes = _runner_harness(monkeypatch, {}, job=job)
     upstream = httpx.Response(429, request=httpx.Request("POST", "https://blablador.example/v1/chat"))
 
-    async def rate_limited(runnable, claimed):
+    async def rate_limited(runnable, claimed, config=None):
         raise openai.RateLimitError(
             "Rate limit for Ada Lovelace; prompt 'unpublished beamtime plan'", response=upstream, body=None
         )
@@ -891,6 +891,87 @@ async def test_a_provider_failure_is_logged_with_the_job_and_owner_but_not_its_t
     assert lines[0].endswith(f"[req=research:{job.id} user={job.user_id}]")
     assert "Ada Lovelace" not in output.getvalue()
     assert outcomes[0]["error"] == "Blablador is rate limiting your requests. Try again shortly."
+
+
+@pytest.fixture
+def research_reports(monkeypatch):
+    """Install a tracer that records each job's report and the request id it ran under."""
+    import juena_core.tracing as core_tracing
+    from juena_core.log import current_request_id
+
+    monkeypatch.setattr(core_tracing, "_hook", None)
+    seen = []
+
+    def hook(*, thread_id: str, user_id: str):
+        return core_tracing.RunTracing(on_finished=lambda report: seen.append((report, current_request_id())))
+
+    core_tracing.configure_tracing(hook)
+    return seen
+
+
+def _rate_limited() -> Exception:
+    import httpx
+    import openai
+
+    upstream = httpx.Response(429, request=httpx.Request("POST", "https://blablador.example/v1/chat"))
+    return openai.RateLimitError("Rate limit for Ada Lovelace", response=upstream, body=None)
+
+
+_VERIFIED = {
+    "messages": [
+        HumanMessage(content="survey the fitting code"),
+        _handoff_package({"status": "completed", "finding": "silx fits with leastsq", "evidence": ["leastsq.py:40"]}),
+    ],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "raised", "expected"),
+    [
+        (_VERIFIED, None, ("succeeded", "completed", None, None)),
+        ({"messages": [_handoff_package(None)]}, None, ("failed", "failed", None, None)),
+        (None, TimeoutError(), ("failed", "failed", "TimeoutError", None)),
+        (None, _rate_limited(), ("failed", "provider_failed", "RateLimitError", 429)),
+        (None, RuntimeError("Ada Lovelace's notes are corrupt"), ("failed", "failed", None, None)),
+    ],
+    ids=["verified", "unverified", "timeout", "provider", "unexpected"],
+)
+async def test_each_finished_job_reports_how_it_ended(
+    monkeypatch, research_reports, result, raised, expected
+) -> None:
+    job = _job()
+    outcomes = _runner_harness(monkeypatch, result or {}, job=job)
+    if raised is not None:
+        async def failing(runnable, claimed, config=None):
+            raise raised
+
+        monkeypatch.setattr(runner, "_invoke", failing)
+
+    await runner._run(job.id)
+
+    [(report, request_id)] = research_reports
+    assert (outcomes[0]["status"], report.outcome, report.error_class, report.status) == expected
+    assert report.operation == "research"
+    assert report.server_first_answer_seconds is None
+    assert request_id == f"research:{job.id}"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_job_reports_cancelled_and_stays_cancelled(monkeypatch, research_reports) -> None:
+    job = _job()
+    outcomes = _runner_harness(monkeypatch, {}, job=job)
+
+    async def cancelled(runnable, claimed, config=None):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(runner, "_invoke", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        await runner._run(job.id)
+
+    assert outcomes == []
+    assert [report.outcome for report, _ in research_reports] == ["cancelled"]
 
 
 @pytest.mark.asyncio

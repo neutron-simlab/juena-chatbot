@@ -2,7 +2,8 @@
 
 The contracts (src/juena/server/tracing.py): every graph invocation is its own
 trace; every span in it -- not only the root -- carries the chat's thread id as
-session and the user id; and concurrent chats never mix. These tests run a real
+session and the user's pseudonym; and concurrent chats never mix. What the
+cleaning exporter removes is tested on the wire in test_tracing_privacy.py. These tests run a real
 checkpointed LangGraph through the real `start_langfuse()` hook and core's real
 `build_run_context`, streamed with the options core's chat endpoint uses, and
 read the spans from an in-memory exporter instead of a server.
@@ -107,6 +108,12 @@ async def _request(graph, graph_input, *, thread_id: str, user_id: str) -> None:
     )
 
 
+def _ids(thread_id: str, user_id: str) -> tuple[str, str]:
+    """The session and user Langfuse receives for these ids."""
+
+    return thread_id, langfuse_tracing.user_pseudonym(user_id)
+
+
 def _hello() -> dict:
     return {"messages": [HumanMessage(content="hello")]}
 
@@ -154,9 +161,10 @@ async def test_every_span_of_a_streamed_run_carries_session_and_user(langfuse_ca
     # Not only the root: a node below it and the model call below that.
     assert any(span.parent is not None for span in spans)
     assert "generation" in {span.attributes.get(OBSERVATION_TYPE) for span in spans}
+    session, user = _ids("thread-1", "user-1")
     for span in spans:
-        assert span.attributes.get(SESSION) == "thread-1", span.name
-        assert span.attributes.get(USER) == "user-1", span.name
+        assert span.attributes.get(SESSION) == session, span.name
+        assert span.attributes.get(USER) == user, span.name
 
 
 @pytest.mark.asyncio
@@ -176,7 +184,7 @@ async def test_without_run_inline_child_spans_lose_attribution(
     await _request(_graph(), _hello(), thread_id="thread-1", user_id="user-1")
 
     spans = langfuse_capture.spans()
-    assert any(span.attributes.get(SESSION) != "thread-1" for span in spans)
+    assert any(span.attributes.get(SESSION) != _ids("thread-1", "user-1")[0] for span in spans)
 
 
 @pytest.mark.asyncio
@@ -195,9 +203,10 @@ async def test_answering_an_interrupt_is_a_new_trace_in_the_same_session(
     assert len(traces) == 2, "the resume is its own trace"
     resumed = next(spans for trace_id, spans in traces.items() if trace_id not in asked)
     assert "generation" in {span.attributes.get(OBSERVATION_TYPE) for span in resumed}
+    session, user = _ids("thread-1", "user-1")
     for span in spans:
-        assert span.attributes.get(SESSION) == "thread-1", span.name
-        assert span.attributes.get(USER) == "user-1", span.name
+        assert span.attributes.get(SESSION) == session, span.name
+        assert span.attributes.get(USER) == user, span.name
 
 
 @pytest.mark.asyncio
@@ -216,7 +225,7 @@ async def test_concurrent_chats_never_mix_their_identities(langfuse_capture) -> 
         identities = {(span.attributes.get(SESSION), span.attributes.get(USER)) for span in spans}
         assert len(identities) == 1, identities
         seen |= identities
-    assert seen == set(chats)
+    assert seen == {_ids(t, u) for t, u in chats}
 
 
 @pytest.mark.asyncio
@@ -286,9 +295,10 @@ async def test_a_research_job_is_traced_in_the_session_of_its_chat(
     assert seen_configs[0]["configurable"]["thread_id"] == f"research:{job.id}"
     # ...but filed under the chat's session, fully attributed.
     assert "generation" in {span.attributes.get(OBSERVATION_TYPE) for span in spans}
+    session, user = _ids("thread-1", str(job.user_id))
     for span in spans:
-        assert span.attributes.get(SESSION) == "thread-1", span.name
-        assert span.attributes.get(USER) == str(job.user_id), span.name
+        assert span.attributes.get(SESSION) == session, span.name
+        assert span.attributes.get(USER) == user, span.name
 
 
 @pytest.mark.asyncio

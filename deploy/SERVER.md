@@ -273,7 +273,7 @@ the signed-in user's id. The Streamlit UI shares the `juena-chatbot` tag and
 the format, without a request id.
 
 ```bash
-sudo ./juena prod errors                  # errors, tracebacks, model failures, gateway 5xx; last 24 h
+sudo ./juena prod errors                  # errors, tracebacks, model and tracing failures, gateway 5xx; last 24 h
 sudo ./juena prod security                # sign-ins, refusals, new users, key changes; last 7 days
 sudo ./juena prod journal juena-rag --since "2026-12-01 08:00"
 sudo ./juena prod journal opensandbox
@@ -299,6 +299,7 @@ Compose configuration is broken.
 | `login.dev_bypass user_id` | the development sign-in is used; never expected here |
 | `model.call_failed operation error_class status` | a provider failure the user saw as a message |
 | `request.failed method path` | an unhandled error; the 500 carries the same request id |
+| `tracing.export_failed spans` | Langfuse missed runs; at most once a minute |
 
 Prompts, answers, file contents, keys, cookies and SAML messages are not
 logged; a second layer masks credentials that slip into a line. Production

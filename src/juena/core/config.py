@@ -48,13 +48,19 @@ class Config:
     LANGSMITH_PROJECT = os.getenv("LANGSMITH_PROJECT")
 
     # Self-hosted Langfuse (deploy/langfuse/). Independent of LangSmith: with
-    # both on, every run is traced to both. No default URL on purpose -- the
-    # SDK's own default is Langfuse Cloud, and chats must never go there by
-    # accident.
+    # both on, every run is traced to both, which only development allows. No
+    # default URL on purpose -- the SDK's own default is Langfuse Cloud, and
+    # chats must never go there by accident.
     LANGFUSE_TRACING = os.getenv("LANGFUSE_TRACING", "false").lower() == "true"
     LANGFUSE_BASE_URL = (os.getenv("LANGFUSE_BASE_URL") or "").strip() or None
     LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")
     LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY")
+    # Keys the pseudonyms that stand in for user ids in traces. Losing or
+    # changing it starts new pseudonyms: a user's old traces no longer group
+    # with new ones. Required in production; development makes one up per run.
+    LANGFUSE_PSEUDONYM_KEY = os.getenv("LANGFUSE_PSEUDONYM_KEY", "")
+    # The deployed revision, so traces can be compared across releases.
+    JUENA_RELEASE = (os.getenv("JUENA_RELEASE") or "").strip() or None
 
     DEFAULT_PROVIDER = os.getenv("DEFAULT_PROVIDER", "blablador")
     FALLBACK_PROVIDER = os.getenv("FALLBACK_PROVIDER", "blablador")
@@ -310,6 +316,11 @@ class Config:
             errors.append(
                 "LANGSMITH_API_KEY is required when LANGSMITH_TRACING is enabled"
             )
+        if cls.LANGSMITH_TRACING and not cls._development:
+            errors.append(
+                "LANGSMITH_TRACING must be false in production: LangSmith would "
+                "receive every conversation's full text"
+            )
 
         if cls.LANGFUSE_TRACING:
             for setting_name in (
@@ -321,6 +332,11 @@ class Config:
                     errors.append(
                         f"{setting_name} is required when LANGFUSE_TRACING is enabled"
                     )
+            if not cls._development and len(cls.LANGFUSE_PSEUDONYM_KEY) < 32:
+                errors.append(
+                    "LANGFUSE_PSEUDONYM_KEY must contain at least 32 characters when "
+                    "LANGFUSE_TRACING is enabled in production"
+                )
             # The SDK has its own off switch. Left at false it would silently
             # drop every trace while startup reported Langfuse as enabled.
             if os.getenv("LANGFUSE_TRACING_ENABLED", "").strip().lower() == "false":

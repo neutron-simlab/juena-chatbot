@@ -814,6 +814,11 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
         production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
     fi
+    # Traces name the deployed commit, so runs can be compared across releases.
+    # safe.directory: this runs as root in an admin's checkout, which prod up
+    # already trusts to build and configure the service.
+    JUENA_RELEASE="$(git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)"
+    export JUENA_RELEASE
     echo "Deploying from $REPO_ROOT ($PROD_PROXY_MODE proxy; $PROD_ENV_FILE)"
     if [ "$PROD_PROXY_MODE" = shared ]; then
         "${COMPOSE_PROD[@]}" up -d --build --wait --wait-timeout 900 juena-chatbot \
@@ -881,7 +886,7 @@ OPENSANDBOX_UNIT=juena-opensandbox.service
 # a 5xx status: when the app is down, those may be the only trace. Not journal
 # priorities: Docker records everything a container writes to stderr as an
 # error.
-JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
+JOURNAL_ERROR_PATTERN='ERROR|CRITICAL|FATAL|PANIC|Traceback|model\.call_failed|tracing\.export_failed|\[(error|crit|alert|emerg)\]|^[^ ]+ [A-Z]+ /[^ ]* 5[0-9][0-9] '
 
 # Logs and accounts name users: only root reads them, so each read is a
 # recorded sudo event. Checked before any file or Docker access.

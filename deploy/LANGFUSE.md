@@ -1,18 +1,22 @@
 # Langfuse tracing
 
 JüNA can send every agent run to a Langfuse server of your own. The UI is at
-http://localhost:3000. It shows every model call, tool call and specialist
-run, grouped by conversation (*session*) and by user. Token counts appear
-only when the model provider reports them. Blablador's streamed replies
-currently report none.
+http://localhost:3000. It shows each run in full: the prompts, the model's
+answers, every tool call with its arguments and result, specialist runs, their
+timings and token usage, and how the run ended. Runs are grouped by
+conversation (*session*) and by user, who appears as a pseudonym. Credentials
+and images are removed; see [What a trace contains](#what-a-trace-contains).
+Token counts appear only when the model provider reports them. Blablador's
+streamed replies currently report none.
 
 Langfuse runs as its own Compose project (`deploy/langfuse/`), separate from
 the chatbot's. `./juena down` leaves it running, so the traces stay viewable
 between chatbot restarts.
 
-LangSmith is still available. The two have independent switches,
-`LANGFUSE_TRACING` and `LANGSMITH_TRACING`. If both are on, every run goes to
-both.
+LangSmith is still available in development. The two have independent
+switches, `LANGFUSE_TRACING` and `LANGSMITH_TRACING`. If both are on, every run
+goes to both. LangSmith is an external service that would receive every
+conversation, so production refuses `LANGSMITH_TRACING=true`.
 
 ## Linux development server
 
@@ -27,6 +31,9 @@ tracing network overlay when `LANGFUSE_TRACING=true`, in both shared and
 standalone gateway modes. It does not install or start Langfuse itself. The
 `langfuse-up` commands below manage the separate local development stack and
 its development credentials; there is no `prod langfuse-up` command.
+With tracing on, production also requires `LANGFUSE_PSEUDONYM_KEY` (at least
+32 characters, `openssl rand -hex 32`); the chatbot refuses to start without
+it. `prod up` sets `JUENA_RELEASE` to the checkout's commit.
 
 See [SERVER.md](SERVER.md) for capacity and installed configuration, and the
 exposure requirements below before provisioning a server tracing instance.
@@ -92,18 +99,115 @@ Other commands:
 - **One graph invocation is one trace.** That means a new message, the answer
   to an `ask_user` question or a sandbox approval, or one background research
   job.
-- **Grouping.** All of a conversation's traces share one session (the chat's
-  thread id) and the user's id. That includes its research jobs. Langfuse's
-  Sessions and Users pages are built from that.
+- **Grouping.** All of a conversation's traces share one session, the chat's
+  thread id, and one user, a keyed pseudonym of the user id. That includes its
+  research jobs. Langfuse's Sessions and Users pages are built from that.
 - **Attribution.** Every observation carries the session and user, not only
   the root. That is what makes per-user and per-session token totals add up.
   `tests/test_langfuse_tracing.py` checks it on the exported spans.
 
+## What a trace contains
+
+Everything the run saw and did: prompts, the model's answers, tool calls with
+their arguments and results, file names and contents the model read, error
+messages, timings and token usage. `src/juena/server/tracing.py` cleans each
+span just before it leaves the process:
+
+- **Structure is kept.** Inputs and outputs that are JSON (leading
+  whitespace allowed) are cleaned field by field and written back as JSON, so
+  the question, the final answer, the tool results and the token counts stay
+  where an evaluator reads them.
+- **Credentials are masked** with the same redaction as the journal: `sk-`
+  keys, `Bearer`/`Basic` credentials, credentials in URLs, cookies, SAML data,
+  and the text values of token, secret, password, API key, session, cookie
+  and authorization fields (fields ending in `id` excepted; numbers, such as
+  token counts, are kept). The SAML fields `SAMLRequest`, `SAMLResponse`,
+  `RelayState`, `SigAlg` and `Signature` are masked too; a lowercase
+  `signature`, such as a function's in a repository answer, is kept. The same
+  rule applies whether the field is in JSON text or the SDK has written it
+  as an attribute named after the field (`langfuse.observation.metadata.password`).
+  Everything textual inside such a field is masked, however deeply nested: an
+  HTTP archive's `cookies` list loses each cookie's name and value. So does
+  the `value` of a `{"name": "Cookie", "value": ...}` pair, as in its
+  `headers`. The rest of the file (URLs, status, response text) stays. A JSON
+  file the model reads with `read_file` gets the same treatment below the
+  reader's `@@ … @@` status line. For paginated JSON, the trace keeps the
+  line range, field names, complete numbers, booleans and nulls. It keeps a
+  string value when the visible structure establishes how to mask it. For
+  example, the first page can show a request URL and a later page can show a
+  numeric peak measurement. If the enclosing field or a header's name is on
+  another page, the trace shows `[withheld: incomplete JSON context]` for an
+  uncertain value. A number cut mid-line also gets this marker. The agent
+  receives the original pages.
+  On top of that, the key formats of JüNA's own services are masked in any
+  text: Tavily (`tvly-…`), Context7 (`ctx7sk-…`) and Blablador's Helmholtz
+  Codebase tokens (`glpat-…`, also with an instance prefix). Free-form secrets
+  it cannot recognise stay readable.
+- **Images are removed.** Image content blocks lose their bytes whatever their
+  size (`image`, `image_url`, `input_image`, `media`, `base64` blocks). A data
+  URI and any other long base64 payload in plain text are removed too. Each
+  becomes `[image removed]`; the text next to an image stays. The SDK's media
+  upload is off.
+- **Which identity fields are protected:**
+
+  | Field | In Langfuse |
+  | --- | --- |
+  | User id: trace user, span metadata, any text or nested JSON value | A pseudonym: HMAC-SHA256 of the user id with `LANGFUSE_PSEUDONYM_KEY`. A span whose user id is not yet a pseudonym loses it |
+  | Chat (thread) id | Kept as it is: it is the session, so a chat a user reports can be found |
+  | Request id | Kept: it is the link to the journal |
+  | Process metadata (resource) | Only the service name, SDK name and version, environment and release. Host, process and container details are not sent |
+  | Instrumentation scope | Only the SDK name, version and Langfuse public key |
+  | Span events and links | Not sent |
+
+  A user id is replaced inside text once the user has run something in this
+  process, and stays known until the process stops, so a long research job's
+  owner is still replaced when its spans leave. A user id of someone who has
+  not run anything in this process stays.
+  Losing or changing the key starts new pseudonyms, and a user's old traces
+  stop grouping with new ones. Without a key, development makes one up at
+  each start. The pseudonym does not hide who a user is from someone who
+  reads what they wrote.
+- **Scores, one set per run:**
+  - `outcome`: `completed`, `awaiting_approval`, `awaiting_answer`,
+    `cancelled`, `provider_failed` or `failed`. Its metadata names the
+    operation, and for a failure the error class and HTTP status.
+  - `server_first_answer_seconds`: when the server sent the first answer text.
+- **`juena_request_id`** is the request id that the same request's journal
+  lines carry (`research:<job id>` for a research job). It leads from
+  `prod errors` to the trace and back.
+
+Traces are personal data: users must be told that their chats are traced, and
+who can read them. Keep the UI reachable only by the administrators who can
+already read the chat database.
+
+`tests/test_tracing_privacy.py` checks this on the wire. It sends real runs
+through a recording server and checks that the text arrived, still as valid
+JSON, and that planted keys, images and the raw user id did not. The runs are
+a chat turn, a pasted image, a figure from a tool, a provider failure, a
+failing tool, an upload, a question with its answer, and a research job.
+
+`tests/test_tracing_readback.py` runs one chat into a real Langfuse and reads
+it back through the API. It checks that the question, the final answer, the
+tool's evidence, the token counts and both scores are stored as structured
+fields, and that none of the planted keys, the image or the raw user id is.
+It is opt-in; point it at a disposable project:
+
+```bash
+JUENA_LANGFUSE_READBACK_URL=http://127.0.0.1:3000 \
+JUENA_LANGFUSE_READBACK_PUBLIC_KEY=pk-lf-... \
+JUENA_LANGFUSE_READBACK_SECRET_KEY=sk-lf-... \
+uv run --extra dev pytest tests/test_tracing_readback.py
+```
+
 ## What gets lost, and when
 
+- **A span that can't be cleaned** is left out, never sent uncleaned; the rest
+  of its batch is still sent, and it counts in `tracing.export_failed`. If no
+  span of a batch can be cleaned, nothing is sent and the export fails.
 - **Langfuse down.** Chats keep working. The SDK buffers spans in memory and
   retries for a while, but it does not store them on disk. Traces produced
-  during a longer Langfuse outage can be lost.
+  during a longer Langfuse outage can be lost. The journal says so, at most
+  once a minute: `tracing.export_failed spans=<count>`.
 - **Graceful stop.** When the chatbot stops (`juena down`, SIGTERM), these
   steps all fit within the 30 s stop grace period:
   1. Open chat streams end at once, and each one first finishes cancelling
@@ -118,8 +222,8 @@ Other commands:
   agents call the model in a way that never reports a cancelled call as
   ended, so Langfuse never receives that one generation.
 - **Forced kill.** Spans still in the buffer are lost.
-- **Contents.** Traces contain full chat text, staged inputs and tool output.
-  Access control is the Langfuse login.
+- **Contents.** Traces hold the full chat text (see above). Access control is
+  the Langfuse login.
 
 ## Resources
 
