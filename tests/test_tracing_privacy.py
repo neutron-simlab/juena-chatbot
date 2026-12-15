@@ -492,6 +492,54 @@ async def test_an_upload_arrives_with_its_name_and_contents(wire, chat_app) -> N
 
 
 @pytest.mark.asyncio
+async def test_an_uploaded_capture_loses_its_cookies_and_keeps_its_results(wire, chat_app) -> None:
+    thread_id = str(uuid4())
+    name = "beamtime_capture_4c1d.json"
+    cookie = "s3ss10n-v4lue-ab12cd34"
+    capture = {"log": {"entries": [{
+        "request": {
+            "method": "GET",
+            "url": "https://beamtime.example.org/api/runs/77",
+            "cookies": [{"name": "beamtime", "value": cookie}],
+            "headers": [{"name": "Cookie", "value": f"beamtime={cookie}"}],
+        },
+        "response": {
+            "status": 200,
+            "content": {"mimeType": "application/json", "text": json.dumps({"peak_meV": 2.1})},
+        },
+    }]}}
+    call = AIMessage(
+        content="",
+        tool_calls=[{"name": "read_file", "args": {"file_path": f"{UPLOADS_PREFIX}{name}"}, "id": "r1"}],
+    )
+    graph = create_agent(
+        _Scripted(responses=[call, AIMessage(content="Run 77 peaks at 2.1 meV.")]),
+        tools=[],
+        middleware=[FilesystemMiddleware(tools=["read_file"])],
+        checkpointer=InMemorySaver(),
+    )
+    async with chat_app(graph) as client:
+        response = await client.post(
+            "/juena/stream_with_files",
+            data={"thread_id": thread_id, "message": "Where does run 77 peak?"},
+            files={"attachments": (name, json.dumps(capture, indent=2).encode(), "application/json")},
+        )
+
+    assert "Run 77 peaks at 2.1 meV." in response.text
+    sent = wire()
+    _assert_clean(sent, present=(name,), removed=(cookie,), thread_id=thread_id)
+    output = _output(sent, "read_file")
+    header, body = (output["content"] if isinstance(output, dict) else output).split("\n", 1)
+    assert header.startswith("@@ ") and header.endswith(" @@")  # the reader's own line, kept
+    [entry] = json.loads(body)["log"]["entries"]
+    assert entry["request"]["cookies"] == [{"name": "[REDACTED]", "value": "[REDACTED]"}]
+    assert entry["request"]["headers"] == [{"name": "Cookie", "value": "[REDACTED]"}]
+    assert entry["request"]["url"] == "https://beamtime.example.org/api/runs/77"
+    assert entry["response"]["status"] == 200
+    assert json.loads(entry["response"]["content"]["text"]) == {"peak_meV": 2.1}
+
+
+@pytest.mark.asyncio
 async def test_a_question_and_its_answer_are_two_traces_of_one_session(wire, chat_app) -> None:
     thread_id = str(uuid4())
     ask = AIMessage(

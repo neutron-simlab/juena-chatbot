@@ -129,7 +129,12 @@ span just before it leaves the process:
   Everything textual inside such a field is masked, however deeply nested: an
   HTTP archive's `cookies` list loses each cookie's name and value. So does
   the `value` of a `{"name": "Cookie", "value": ...}` pair, as in its
-  `headers`. The rest of the file (URLs, status, response text) stays.
+  `headers`. The rest of the file (URLs, status, response text) stays. A JSON
+  file the model reads with `read_file` gets the same treatment below the
+  reader's `@@ … @@` status line, which is kept. **Limit:** `read_file` shows
+  100 lines at a time by default, and a window of a longer JSON file is not
+  valid JSON, so it is cleaned as text only: a cookie in a window of a long
+  HTTP capture stays readable.
   On top of that, the key formats of JüNA's own services are masked in any
   text: Tavily (`tvly-…`), Context7 (`ctx7sk-…`) and Blablador's Helmholtz
   Codebase tokens (`glpat-…`, also with an instance prefix). Free-form secrets

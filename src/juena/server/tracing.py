@@ -101,6 +101,9 @@ IMAGE_REMOVED = "[image removed]"
 REDACTED = "[REDACTED]"
 #: What JSON allows around a value.
 _JSON_WHITESPACE = " \t\n\r"
+#: The status line deepagents' ``read_file`` puts above the verbatim file,
+#: e.g. ``@@ lines 1-4 of 4 @@``; only notices come before it.
+_READ_HEADER = re.compile(r"^@@ [^\n]* @@\n", re.MULTILINE)
 #: Resource attributes sent along: what produced the spans, nothing about the host.
 _RESOURCE_KEYS = frozenset({
     "service.name",
@@ -186,19 +189,35 @@ def _clean_tree(value: Any, secret: bool = False) -> Any:
 
 
 def _clean_string(text: str) -> str:
-    """A string attribute or JSON leaf: JSON cleaned as a tree, else as text."""
+    """A string attribute or JSON leaf: JSON cleaned as a tree, else as text.
+
+    A file as ``read_file`` returns it (notices and a status line above the
+    verbatim file) keeps those lines, and a JSON file below them is cleaned as
+    JSON too.
+    """
+
+    header = _READ_HEADER.search(text)
+    if header is not None:
+        cleaned = _clean_json(text[header.end():])
+        if cleaned is not None:
+            return _clean_text(text[:header.end()]) + cleaned
+    cleaned = _clean_json(text)
+    return _clean_text(text) if cleaned is None else cleaned
+
+
+def _clean_json(text: str) -> str | None:
+    """``text`` cleaned as a tree if it is one JSON value, else None."""
 
     body = text.strip(_JSON_WHITESPACE)
-    if body[:1] in ("{", "[", '"'):
-        try:
-            parsed = json.loads(body)
-        except ValueError:
-            pass
-        else:
-            start = len(text) - len(text.lstrip(_JSON_WHITESPACE))
-            cleaned = json.dumps(_clean_tree(parsed), ensure_ascii=False)
-            return text[:start] + cleaned + text[start + len(body):]
-    return _clean_text(text)
+    if body[:1] not in ("{", "[", '"'):
+        return None
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return None
+    start = len(text) - len(text.lstrip(_JSON_WHITESPACE))
+    cleaned = json.dumps(_clean_tree(parsed), ensure_ascii=False)
+    return text[:start] + cleaned + text[start + len(body):]
 
 
 def _clean_attribute(key: str, value: Any) -> Any:
