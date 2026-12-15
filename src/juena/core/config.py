@@ -55,8 +55,8 @@ class Config:
     LANGFUSE_BASE_URL = (os.getenv("LANGFUSE_BASE_URL") or "").strip() or None
     LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")
     LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY")
-    # Keys the pseudonyms that stand in for chat and user ids in traces.
-    # Losing or changing it starts new pseudonyms: old traces no longer group
+    # Keys the pseudonyms that stand in for user ids in traces. Losing or
+    # changing it starts new pseudonyms: a user's old traces no longer group
     # with new ones. Required in production; development makes one up per run.
     LANGFUSE_PSEUDONYM_KEY = os.getenv("LANGFUSE_PSEUDONYM_KEY", "")
     # The deployed revision, so traces can be compared across releases.

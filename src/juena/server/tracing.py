@@ -1,4 +1,4 @@
-"""Send every agent run to the self-hosted Langfuse (deploy/langfuse/), without its text.
+"""Send every agent run to the self-hosted Langfuse (deploy/langfuse/).
 
 Switched on by LANGFUSE_TRACING. Core attaches whatever `_run_tracing` returns
 to each run it starts (`juena_core.tracing`); the research runner asks for the
@@ -6,19 +6,16 @@ same thing for its background jobs.
 
 What a trace is: one graph invocation. A new message, the answer to an
 `ask_user` question or a sandbox approval, and each research job are separate
-traces, grouped in Langfuse by a pseudonym of the chat (session) and of the
-user.
+traces, grouped in Langfuse by the chat (session) and the user.
 
-What a trace holds is decided here, at transport. Langfuse's LangChain handler
-records prompts, answers, tool inputs and outputs, and copies error messages
-into span statuses. `PrivateSpanExporter` sends Langfuse only an allowlist of
-attributes, each checked against the shape it must have, plus span names that
-look like code identifiers. It drops status descriptions, events and links.
-Whatever the SDK or a library adds, nothing else leaves the process. What is
-kept: the run's structure (graph, node, tool and model names), timings, token
-usage, error levels, release and environment, keyed pseudonyms, and the request
-id that links a trace to the journal. Core's run report adds the outcome and
-the server time to first answer as scores.
+What a trace holds: the full text -- prompts, answers, tool calls and their
+results, error messages -- so an administrator can see what a user saw when
+they report a problem. `PrivateSpanExporter` cleans every span just before it
+leaves the process: credentials are masked with the journal's redaction,
+images and other base64 payloads are replaced by a marker, and the user appears
+only as a keyed pseudonym. The chat's thread id is kept, so a chat a user
+reports can be found. Core's run report adds the outcome and the server time
+to first answer as scores, and the request id links a trace to the journal.
 """
 
 from __future__ import annotations
@@ -27,12 +24,11 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
 import threading
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
 from importlib.metadata import version
@@ -46,7 +42,7 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.trace import Status
 
-from juena_core.log import current_request_id, get_logger
+from juena_core.log import current_request_id, get_logger, redact
 from juena_core.tracing import RunReport, RunTracing, configure_tracing
 
 from juena.core.config import Config
@@ -55,8 +51,8 @@ __all__ = [
     "PrivateSpanExporter",
     "build_client",
     "langfuse_lifespan",
-    "pseudonym",
     "start_langfuse",
+    "user_pseudonym",
 ]
 
 logger = get_logger(__name__)
@@ -67,67 +63,66 @@ _pseudonym_key: bytes | None = None
 #: How often at most an export failure is logged.
 EXPORT_FAILURE_LOG_SECONDS = 60.0
 
-_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 _PSEUDONYM = re.compile(r"[0-9a-f]{32}")
-_REQUEST_ID = re.compile(r"(research:)?[0-9a-f-]{16,36}")
-_TIMESTAMP = re.compile(r'"?\d{4}-\d{2}-\d{2}T[0-9:.]+(Z|[+-]\d{2}:?\d{2})?"?')
-_LEVELS = frozenset({"DEBUG", "DEFAULT", "WARNING", "ERROR"})
+#: An inline image, as a pasted message or a model's multimodal input holds it.
+_DATA_URI = re.compile(r"data:[A-Za-z0-9.+/-]+;base64,[A-Za-z0-9+/=]+")
+#: A long base64 run outside a data URI, as in an image content block.
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{256,}={0,2}")
+IMAGE_REMOVED = "[image removed]"
 
 
-def _identifier(value: Any) -> bool:
-    return isinstance(value, str) and _IDENTIFIER.fullmatch(value) is not None
+def _looks_binary(run: str) -> bool:
+    """Encoded bytes mix all three; a hash, a sequence or a word does not."""
 
-
-def _matches(pattern: re.Pattern[str]) -> Callable[[Any], bool]:
-    return lambda value: isinstance(value, str) and pattern.fullmatch(value) is not None
-
-
-def _numbers(value: Any) -> bool:
-    """A JSON object of numbers, as Langfuse writes usage and cost details."""
-
-    try:
-        parsed = json.loads(value) if isinstance(value, str) else None
-    except ValueError:
-        return False
-    return isinstance(parsed, dict) and all(
-        _identifier(key) and isinstance(number, (int, float)) and not isinstance(number, bool)
-        for key, number in parsed.items()
+    return (
+        any(c.islower() for c in run)
+        and any(c.isupper() for c in run)
+        and any(c.isdigit() for c in run)
     )
 
 
-#: The only attributes sent to Langfuse, each with the shape it must have.
-#: Anything else -- input, output, status messages, model parameters, raw
-#: thread ids that LangChain copies into metadata -- is dropped.
-_ALLOWED: dict[str, Callable[[Any], bool]] = {
-    A.TRACE_SESSION_ID: _matches(_PSEUDONYM),
-    A.TRACE_USER_ID: _matches(_PSEUDONYM),
-    A.TRACE_NAME: _identifier,
-    A.OBSERVATION_TYPE: _identifier,
-    A.OBSERVATION_LEVEL: lambda value: value in _LEVELS,
-    A.OBSERVATION_MODEL: _identifier,
-    A.OBSERVATION_USAGE_DETAILS: _numbers,
-    A.OBSERVATION_COST_DETAILS: _numbers,
-    A.OBSERVATION_COMPLETION_START_TIME: _matches(_TIMESTAMP),
-    A.ENVIRONMENT: _identifier,
-    A.RELEASE: _identifier,
-    A.IS_APP_ROOT: lambda value: isinstance(value, bool),
-    A.AS_ROOT: lambda value: isinstance(value, bool),
-    f"{A.OBSERVATION_METADATA}.langgraph_node": _identifier,
-    f"{A.OBSERVATION_METADATA}.juena_request_id": _matches(_REQUEST_ID),
-    f"{A.TRACE_METADATA}.juena_request_id": _matches(_REQUEST_ID),
-}
+def _clean_text(text: str) -> str:
+    """``text`` without images or credentials."""
+
+    text = _DATA_URI.sub(IMAGE_REMOVED, text)
+    text = _BASE64_RUN.sub(
+        lambda match: IMAGE_REMOVED if _looks_binary(match.group()) else match.group(), text
+    )
+    return redact(text)
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, str):
+        return _clean_text(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(_clean(item) for item in value)
+    return value
+
+
+def _kept(key: str, value: Any) -> bool:
+    """Whether an attribute may be sent at all.
+
+    The user appears only as the pseudonym `_run_tracing` sets. Core puts the
+    raw user id into the run config, and LangChain copies config values into
+    span metadata. Today the user id is not among the values copied, but that
+    is up to the libraries, so a copy is dropped should one appear.
+    """
+
+    if key == A.TRACE_USER_ID:
+        return isinstance(value, str) and _PSEUDONYM.fullmatch(value) is not None
+    return not key.endswith(".user_id")
 
 
 class PrivateSpanExporter(SpanExporter):
-    """Send Langfuse only what may leave the process; note failed exports.
+    """Clean every span before it is sent; note failed exports.
 
-    Wraps the exporter that does the transport. Each span is rebuilt from its
-    name (if it looks like a code identifier), its timing, its ids, its status
-    code without description, its resource, and the allowlisted attributes.
-    Events and links are dropped. A failed export is logged as
-    ``tracing.export_failed`` at most once per ``EXPORT_FAILURE_LOG_SECONDS``,
-    so an administrator sees in the journal that Langfuse missed runs: Langfuse
-    cannot count runs it never received.
+    Wraps the exporter that does the transport. Each span is rebuilt with its
+    text attributes and status description cleaned (no credentials, no
+    images), without raw user ids, and without events and links, which the
+    SDK does not use. A failed export is logged as ``tracing.export_failed``
+    at most once per ``EXPORT_FAILURE_LOG_SECONDS``, so an administrator sees
+    in the journal that Langfuse missed runs: Langfuse cannot count runs it
+    never received.
     """
 
     def __init__(self, exporter: SpanExporter) -> None:
@@ -143,17 +138,17 @@ class PrivateSpanExporter(SpanExporter):
         self._last_logged: float | None = None
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        """Rebuild and send ``spans``.
+        """Clean and send ``spans``.
 
         Args:
             spans: One batch from the span processor.
 
         Returns:
-            The wrapped exporter's result; FAILURE if it raised.
+            The wrapped exporter's result; FAILURE if cleaning or sending raised.
         """
 
         try:
-            result = self._exporter.export([_private(span) for span in spans])
+            result = self._exporter.export([_cleaned(span) for span in spans])
         except Exception:  # noqa: BLE001 - an exporter fault must not reach the app
             result = SpanExportResult.FAILURE
         if result is not SpanExportResult.SUCCESS:
@@ -187,16 +182,17 @@ class PrivateSpanExporter(SpanExporter):
         logger.warning("tracing.export_failed spans=%d", failed)
 
 
-def _private(span: ReadableSpan) -> ReadableSpan:
-    """``span`` with nothing but what may be sent to Langfuse."""
+def _cleaned(span: ReadableSpan) -> ReadableSpan:
+    """``span`` as it may be sent to Langfuse."""
 
     attributes = {
-        key: value
+        key: _clean(value)
         for key, value in (span.attributes or {}).items()
-        if (check := _ALLOWED.get(key)) is not None and check(value)
+        if _kept(key, value)
     }
+    description = span.status.description
     return ReadableSpan(
-        name=span.name if _identifier(span.name) else "span",
+        name=_clean_text(span.name),
         context=span.context,
         parent=span.parent,
         resource=span.resource,
@@ -204,23 +200,24 @@ def _private(span: ReadableSpan) -> ReadableSpan:
         events=(),
         links=(),
         kind=span.kind,
-        status=Status(span.status.status_code),
+        status=Status(
+            span.status.status_code,
+            _clean_text(description) if description else None,
+        ),
         start_time=span.start_time,
         end_time=span.end_time,
         instrumentation_scope=span.instrumentation_scope,
     )
 
 
-def pseudonym(domain: str, value: str) -> str:
-    """A stable keyed pseudonym of ``value``, separate per ``domain``.
+def user_pseudonym(user_id: str) -> str:
+    """A stable keyed pseudonym of a user id.
 
     HMAC-SHA256 with ``LANGFUSE_PSEUDONYM_KEY``. Only someone holding the key
-    can link a pseudonym back to an id; a chat and a user with the same id get
-    unrelated pseudonyms.
+    can link a pseudonym back to the user.
 
     Args:
-        domain: ``"session"`` or ``"user"``.
-        value: The raw id.
+        user_id: The raw id.
 
     Returns:
         32 hex characters.
@@ -231,7 +228,7 @@ def pseudonym(domain: str, value: str) -> str:
 
     if _pseudonym_key is None:
         raise RuntimeError("start_langfuse() has not been called")
-    digest = hmac.new(_pseudonym_key, f"{domain}:{value}".encode(), hashlib.sha256)
+    digest = hmac.new(_pseudonym_key, f"user:{user_id}".encode(), hashlib.sha256)
     return digest.hexdigest()[:32]
 
 
@@ -240,12 +237,12 @@ def build_client(
     span_exporter: SpanExporter | None = None,
     tracer_provider: TracerProvider | None = None,
 ) -> Langfuse:
-    """Build the Langfuse client with JüNA's privacy exporter.
+    """Build the Langfuse client with JüNA's cleaning exporter.
 
     The client is built from ``Config`` explicitly rather than letting the SDK
     read its own environment variables: one place decides where traces go.
     Media upload is switched off before the client exists: the SDK would
-    otherwise upload any base64 media it finds in a prompt.
+    otherwise upload a pasted image to Langfuse's object store.
 
     Args:
         span_exporter: Does the transport; None sends OTLP to
@@ -289,7 +286,7 @@ def start_langfuse(client: Langfuse | None = None) -> None:
 
     Call before the app is built, so the very first run carries the handler.
     Without ``LANGFUSE_PSEUDONYM_KEY``, which only development allows, a key
-    is made up for this process: pseudonyms then change at every restart.
+    is made up for this process: user pseudonyms then change at every restart.
 
     Args:
         client: A ready client; None calls :func:`build_client`.
@@ -301,13 +298,13 @@ def start_langfuse(client: Langfuse | None = None) -> None:
         _pseudonym_key = key.encode()
     else:
         _pseudonym_key = secrets.token_bytes(32)
-        logger.info("No LANGFUSE_PSEUDONYM_KEY: tracing pseudonyms change when the server restarts")
+        logger.info("No LANGFUSE_PSEUDONYM_KEY: user pseudonyms in traces change when the server restarts")
     _client = client or build_client()
     configure_tracing(_run_tracing)
 
 
 def _run_tracing(*, thread_id: str, user_id: str) -> RunTracing:
-    """Give one invocation its own handler, pseudonyms and request id.
+    """Give one invocation its own handler, session, user pseudonym and request id.
 
     A new handler per invocation, so two users' requests share no handler
     state, and an answer to an interrupt reliably starts a new trace in the same
@@ -325,17 +322,16 @@ def _run_tracing(*, thread_id: str, user_id: str) -> RunTracing:
 
     handler = CallbackHandler(public_key=Config.LANGFUSE_PUBLIC_KEY)
     handler.run_inline = True
-    session = pseudonym("session", thread_id)
     metadata = {
-        "langfuse_session_id": session,
-        "langfuse_user_id": pseudonym("user", user_id),
+        "langfuse_session_id": thread_id,
+        "langfuse_user_id": user_pseudonym(user_id),
     }
     if (request_id := current_request_id()) is not None:
         metadata["juena_request_id"] = request_id
     return RunTracing(
         callbacks=(handler,),
         metadata=metadata,
-        on_finished=partial(_record_outcome, handler, session),
+        on_finished=partial(_record_outcome, handler, thread_id),
     )
 
 
@@ -349,7 +345,7 @@ def _record_outcome(handler: CallbackHandler, session: str, report: RunReport) -
 
     Args:
         handler: The run's handler, which knows its trace.
-        session: The run's session pseudonym.
+        session: The run's session, the chat's thread id.
         report: Core's report.
     """
 

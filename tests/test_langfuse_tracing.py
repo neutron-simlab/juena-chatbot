@@ -1,10 +1,9 @@
 """What actually reaches Langfuse, checked on the exported spans.
 
 The contracts (src/juena/server/tracing.py): every graph invocation is its own
-trace; every span in it -- not only the root -- carries the pseudonyms of the
-chat's thread id (session) and of the user id; and concurrent chats never mix.
-What may leave the process at all is tested on the wire in
-test_tracing_privacy.py. These tests run a real
+trace; every span in it -- not only the root -- carries the chat's thread id as
+session and the user's pseudonym; and concurrent chats never mix. What the
+cleaning exporter removes is tested on the wire in test_tracing_privacy.py. These tests run a real
 checkpointed LangGraph through the real `start_langfuse()` hook and core's real
 `build_run_context`, streamed with the options core's chat endpoint uses, and
 read the spans from an in-memory exporter instead of a server.
@@ -110,12 +109,9 @@ async def _request(graph, graph_input, *, thread_id: str, user_id: str) -> None:
 
 
 def _ids(thread_id: str, user_id: str) -> tuple[str, str]:
-    """The session and user pseudonyms Langfuse receives for these ids."""
+    """The session and user Langfuse receives for these ids."""
 
-    return (
-        langfuse_tracing.pseudonym("session", thread_id),
-        langfuse_tracing.pseudonym("user", user_id),
-    )
+    return thread_id, langfuse_tracing.user_pseudonym(user_id)
 
 
 def _hello() -> dict:
