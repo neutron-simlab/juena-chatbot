@@ -4,20 +4,65 @@ import streamlit as st
 from juena.clients.client import AgentAuthenticationError, AgentClientError
 
 BLABLADOR_GUIDE = "https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/"
-BLABLADOR_TOKENS = "https://codebase.helmholtz.cloud/-/user_settings/personal_access_tokens"
+BLABLADOR_TOKENS = "https://token.blablador.fz-juelich.de/tokens/new?name=J%C3%BCNA%20Chatbot&days=365"
 
 
-def render_blablador_guidance() -> None:
-    """Explain how to create a personal Blablador key and where to save it."""
-    st.info("JüNA needs your personal Blablador API key before you can chat. Signing in with IFFLogin does not create this key.")
-    st.markdown(
-        "1. Sign in or register at [Helmholtz Codebase](https://codebase.helmholtz.cloud) "
-        "with your institutional/EduGAIN account.\n"
-        f"2. Open [Access Tokens]({BLABLADOR_TOKENS}) and create a personal access token "
-        "with the **read_user** scope.\n"
-        "3. Copy the token into the Blablador field in **My profile**, then choose **Check and save**.\n\n"
-        f"Tokens expire after at most one year; replace yours when it expires. [Full setup guide]({BLABLADOR_GUIDE})."
-    )
+def render_blablador_connection() -> None:
+    """Offer the same personal key approval in chat and My profile."""
+    if "blablador_request" in st.session_state:
+        _waiting_for_blablador()
+        return
+    if error := st.session_state.pop("blablador_error", None):
+        st.warning(error)
+    saved = st.session_state.user["credentials"]["blablador"]["saved"]
+    if saved:
+        st.caption("Reconnect to replace your saved key. Review which old keys Blablador offers to revoke.")
+    else:
+        st.write("Blablador provides JüNA’s AI models. Approve a personal key in a new tab "
+                 "and JüNA will save it encrypted in your profile.")
+    if st.button("Reconnect to Blablador" if saved else "Connect to Blablador", type="primary"):
+        try:
+            st.session_state.blablador_request = st.session_state.client.connect_blablador()
+        except AgentAuthenticationError:
+            st.rerun()
+        except AgentClientError as error:
+            st.error(str(error))
+        else:
+            st.rerun()
+
+
+@st.fragment(run_every=2)
+def _waiting_for_blablador() -> None:
+    """Refresh only this panel until approval, then refresh the signed-in profile."""
+    approval = st.session_state.blablador_request
+    code = approval["user_code"]
+    st.write("Choose **Login with JSC** if asked. For an institutional account, select **Helmholtz ID**.")
+    st.info(f"Only approve **JüNA Chatbot** if the code matches **{code}**.")
+    st.link_button("Open Blablador approval page", approval["approve_url"], type="primary")
+    st.caption("After approval, return to this tab. The request expires in 10 minutes.")
+    cancel = st.button("Cancel connection")
+    try:
+        status = st.session_state.client.poll_blablador(code, cancel=cancel)
+    except AgentAuthenticationError:
+        del st.session_state.blablador_request
+        st.rerun(scope="app")
+    except AgentClientError as error:
+        st.session_state.blablador_error = str(error)
+    else:
+        if status == "pending":
+            st.caption("Waiting for your approval…")
+            return
+        if status == "checking":
+            st.caption("Approved. Retrying the connection to Blablador…")
+            return
+        if status == "approved":
+            st.session_state.blablador_notice = "Blablador connected. You can start chatting."
+        elif status == "denied":
+            st.session_state.blablador_error = "Approval declined. You can try again."
+        elif status == "expired":
+            st.session_state.blablador_error = "This request expired. Start a new connection."
+    del st.session_state.blablador_request
+    st.rerun(scope="app")
 
 
 def open_profile() -> None:
@@ -36,7 +81,6 @@ def render_profile_page() -> None:
         st.success(notice)
     if error := st.session_state.pop("profile_error", None):
         st.error(error)
-    render_blablador_guidance()
     st.caption("Keys are stored encrypted. Removing a saved key deletes JüNA's copy; revoke the token at its provider to invalidate it there.")
     labels = {"blablador": "Blablador · required for chat", "tavily": "Tavily · optional web search", "context7": "Context7 · optional documentation"}
     for service, label in labels.items():
@@ -50,6 +94,11 @@ def render_profile_page() -> None:
             st.warning("The saved key cannot be used. Check and save a replacement.")
         else:
             st.caption("No key saved.")
+        if service == "blablador":
+            render_blablador_connection()
+            if "blablador_request" in st.session_state:
+                continue
+            st.caption(f"Or enter a key manually. [Create a key]({BLABLADOR_TOKENS}) · [Setup guide]({BLABLADOR_GUIDE})")
         generation_key = f"key_form_generation_{service}"
         generation = st.session_state.get(generation_key, 0)
         form_id = f"api_key_{user['id']}_{service}_{endpoint}_{generation}"

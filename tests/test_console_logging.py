@@ -103,7 +103,7 @@ client.save_api_key.side_effect = RuntimeError("provider echoed SENTINEL-PERSONA
 test.session_state.client = client
 test.run()
 test.text_input[0].set_value("SENTINEL-PERSONAL-KEY")
-test.button[0].click().run()
+next(button for button in test.button if button.label == "Check and save").click().run()
 assert test.exception, "the failure must reach Streamlit's own handler"
 """
 

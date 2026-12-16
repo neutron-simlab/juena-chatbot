@@ -51,6 +51,16 @@ class AgentClient(BaseAgentClient):
             raise error(message if isinstance(message, str) else "The credential change was refused.")
         return response.json()
 
+    def connect_blablador(self) -> dict:
+        """Start approval and return the public code and browser link."""
+        return self._credential_request("POST", "blablador/connect")
+
+    def poll_blablador(self, user_code: str, *, cancel: bool = False) -> str:
+        """Check or cancel this session's approval without receiving the key."""
+        result = self._credential_request("POST", "blablador/connect/poll",
+                                          json={"user_code": user_code, "cancel": cancel})
+        return result["status"]
+
     def save_api_key(self, service: str, key: str, endpoint: str) -> dict:
         """Have the server check the user's personal key for a service and save it.
 

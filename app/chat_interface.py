@@ -223,9 +223,11 @@ def render_chat_interface() -> None:
             render_message(message, show_system=st.session_state.show_system_messages)
 
     if not st.session_state.get("user", {}).get("chat_ready", False):
-        from app.profile_page import open_profile, render_blablador_guidance
-        render_blablador_guidance()
-        st.button("Add Blablador key", on_click=open_profile, type="primary")
+        from app.profile_page import open_profile, render_blablador_connection
+        st.subheader("Connect Blablador to start chatting")
+        render_blablador_connection()
+        if "blablador_request" not in st.session_state:
+            st.button("Enter an existing key in My profile", on_click=open_profile)
         return
 
     running = controller.active

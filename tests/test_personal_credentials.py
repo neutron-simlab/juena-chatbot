@@ -75,6 +75,182 @@ def payload(service="blablador", key="fake-alice-key"):
     return {"key": key, "endpoint": keys.service_endpoint(service)}
 
 
+CONNECT = "/auth/me/credentials/blablador/connect"
+CODE = {"user_code": "WDJB-MJHT"}
+APPROVAL = "https://token.blablador.fz-juelich.de/key-requests/WDJB-MJHT"
+
+
+@pytest.fixture
+def token_service(account_api, monkeypatch):
+    """Intercept the generator only. The client under test already talks to the real ASGI routes."""
+    from juena.server import blablador_connect as connect
+
+    requests = []
+    responses = [httpx.Response(201, json={**CODE, "request_id": "private-request-id",
+                                          "approve_url": APPROVAL, "interval": 2, "expires_in": 600})]
+    clock = [0]
+    monkeypatch.setattr(connect, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(connect, "_pending", {})
+    monkeypatch.setattr(global_config, "BLABLADOR_BASE_URL", "https://api.blablador.fz-juelich.de/v1/")
+
+    def reply(request):
+        assert request.method == "POST"
+        assert request.url.host == "token.blablador.fz-juelich.de"
+        assert "authorization" not in request.headers and "cookie" not in request.headers
+        requests.append((request.url.path, json.loads(request.content)))
+        return responses.pop(0)
+
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        assert kwargs["follow_redirects"] is False
+        return real_client(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(connect.httpx, "AsyncClient", client)
+    return requests, responses, clock
+
+
+@pytest.mark.asyncio
+async def test_connect_hands_off_once_and_retries_validation(account_api, token_service, monkeypatch):
+    client, ((alice, _), (bob, bob_token)) = account_api
+    requests, responses, clock = token_service
+    start = await client.post(CONNECT)
+    assert start.status_code == 200 and start.headers["cache-control"] == "no-store"
+    assert start.json() == {**CODE, "approve_url": APPROVAL}
+    assert requests[0][0] == "/api/v1/key-requests"
+    assert requests[0][1]["name"].startswith("JüNA") and requests[0][1]["days"] == 365
+    poll = CONNECT + "/poll"
+    assert (await client.post(poll, json=CODE)).json()["status"] == "pending"
+    clock[0] = 2
+    for token in [bob_token, await _second_session(alice)]:
+        other = await client.post(poll, json=CODE, headers={"Cookie": f"juena_session={token}"})
+        assert other.json()["status"] == "expired"
+    assert len(requests) == 1
+    attempts = []
+
+    async def check(service, key, endpoint):
+        attempts.append((service, key, endpoint))
+        if len(attempts) == 1:
+            raise keys.CredentialError("Busy", code="credential_check_unavailable", status=503)
+
+    monkeypatch.setattr(keys, "check_key", check)
+    responses.append(httpx.Response(200, json={"status": "approved", "token": "fake-secret"}))
+    checking = await client.post(poll, json=CODE)
+    assert checking.json() == {"status": "checking"}
+    assert (await client.get("/auth/me")).json()["chat_ready"] is False
+    clock[0] += 30
+    result = await client.post(poll, json=CODE)
+    assert result.json() == {"status": "approved"} and result.headers["cache-control"] == "no-store"
+    assert requests[1:] == [("/api/v1/key-requests/poll", {"request_id": "private-request-id"})]
+    assert attempts == [("blablador", "fake-secret", keys.service_endpoint("blablador"))] * 2
+    assert await keys.personal_key(str(alice.id), "blablador") == "fake-secret"
+    assert (await client.get("/auth/me")).json()["chat_ready"] is True
+    assert (await client.post(poll, json=CODE)).json()["status"] == "expired"
+    with pytest.raises(keys.CredentialError):
+        await keys.personal_key(str(bob.id), "blablador")
+
+
+async def _second_session(user):
+    async with get_session_factory()() as session:
+        token = await create_auth_session(session, user)
+        await session.commit()
+        return token
+
+
+@pytest.mark.asyncio
+async def test_connect_origin_endpoint_and_cancellation(account_api, token_service, monkeypatch):
+    client, _ = account_api
+    requests, _, clock = token_service
+    assert (await client.post(CONNECT, headers={"Origin": "https://evil.invalid"})).status_code == 403
+    assert (await client.post(CONNECT, headers={"Cookie": "juena_session=invalid"})).status_code == 401
+    with monkeypatch.context() as override:
+        override.setattr(global_config, "BLABLADOR_BASE_URL", "https://other.invalid")
+        assert (await client.post(CONNECT)).status_code == 409
+    assert not requests
+    await client.post(CONNECT)
+    clock[0] = 2
+    poll = CONNECT + "/poll"
+    assert (await client.post(poll, json=CODE, headers={"Origin": "https://evil.invalid"})).status_code == 403
+    assert (await client.post(poll, json={**CODE, "cancel": True})).json()["status"] == "cancelled"
+    assert (await client.post(poll, json=CODE)).json()["status"] == "expired"
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_connect_respects_backoff_and_denial_keeps_old_key(account_api, token_service):
+    client, ((alice, _), _) = account_api
+    requests, responses, clock = token_service
+    await client.put("/auth/me/credentials/blablador", json=payload())
+    await client.post(CONNECT)
+    responses.extend([httpx.Response(429, headers={"Retry-After": "20"}),
+                      httpx.Response(200, json={"status": "denied"})])
+    for now in (3, 10, 22):
+        clock[0] = now
+        assert (await client.post(CONNECT + "/poll", json=CODE)).json()["status"] == "pending"
+    assert len(requests) == 2
+    clock[0] = 23
+    assert (await client.post(CONNECT + "/poll", json=CODE)).json()["status"] == "denied"
+    assert await keys.personal_key(str(alice.id), "blablador") == "fake-alice-key"
+
+
+@pytest.mark.asyncio
+async def test_connect_expires_without_contacting_provider(account_api, token_service):
+    client, _ = account_api
+    requests, _, clock = token_service
+    await client.post(CONNECT)
+    clock[0] = 600
+    assert (await client.post(CONNECT + "/poll", json=CODE)).json()["status"] == "expired"
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_connect_rejects_an_untrusted_approval_link(account_api, token_service):
+    client, _ = account_api
+    _, responses, _ = token_service
+    responses[0] = httpx.Response(201, json={**responses[0].json(), "approve_url": "https://other.invalid"})
+    result = await client.post(CONNECT)
+    assert result.status_code == 502
+    assert "private-request-id" not in result.text and "other.invalid" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_manual_save_supersedes_pending_approval(account_api, token_service):
+    client, ((alice, _), _) = account_api
+    requests, _, clock = token_service
+    await client.post(CONNECT)
+    await client.put("/auth/me/credentials/blablador", json=payload())
+    clock[0] = 2
+    assert (await client.post(CONNECT + "/poll", json=CODE)).json()["status"] == "expired"
+    assert len(requests) == 1
+    assert await keys.personal_key(str(alice.id), "blablador") == "fake-alice-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["logout", "cancel"])
+async def test_connect_interrupted_during_validation(account_api, token_service, monkeypatch, interrupt):
+    client, ((alice, token), _) = account_api
+    _, responses, clock = token_service
+    await client.post(CONNECT)
+    clock[0] = 2
+    responses.append(httpx.Response(200, json={"status": "approved", "token": "fake-secret"}))
+
+    async def interrupt_validation(*args):
+        if interrupt == "logout":
+            async with get_session_factory()() as session:
+                await revoke_auth_session(session, token)
+                await session.commit()
+        else:
+            cancelled = await client.post(CONNECT + "/poll", json={**CODE, "cancel": True})
+            assert cancelled.json() == {"status": "cancelled"}
+
+    monkeypatch.setattr(keys, "check_key", interrupt_validation)
+    response = await client.post(CONNECT + "/poll", json=CODE)
+    assert response.status_code == (401 if interrupt == "logout" else 409)
+    assert "fake-secret" not in response.text
+    with pytest.raises(keys.CredentialError):
+        await keys.personal_key(str(alice.id), "blablador")
+
+
 @pytest.mark.asyncio
 async def test_owner_only_status_replace_remove_and_no_secret_responses(account_api, monkeypatch):
     client, ((alice, _), (bob, bob_token)) = account_api
