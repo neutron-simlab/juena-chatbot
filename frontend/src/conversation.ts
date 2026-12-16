@@ -117,6 +117,9 @@ function changeSteps(turn: Turn, { phase, label, tool_call_id: id, failed, from_
     : [...turn.steps, { id, label, nested, state: 'running' as const, ...change }];
   // After an answered question the API repeats steps already shown; they keep their place.
   if (phase === 'tool_call') return { ...turn, busy: true, label, steps: update({ label }) };
+  // A step that ends without having started here could only show "Ran ask_user". This happens
+  // after a reload while JüNA waits for an answer.
+  if (phase === 'tool' && !known) return turn;
   if (phase === 'tool') return { ...turn, steps: update({ state: failed ? 'failed' : 'done' }) };
   return { ...turn, busy: true, label: label || turn.label };
 }

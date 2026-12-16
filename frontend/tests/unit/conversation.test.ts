@@ -27,6 +27,13 @@ test('an answer pauses for a question and continues in the same turn', () => {
   ]);
 });
 
+test('after a reload, answering a question adds no step named after a tool', () => {
+  const paused = play([], ask('Please ask about fixture scope'), ...question.events).at(-1)!;
+  const reloaded = { ...paused, steps: [] }; // steps are not stored
+  const turn = play([reloaded], { type: 'answer', text: 'FAIR', at: 0 }, ...question.resumed)[0];
+  expect(steps(turn)).toEqual(['note: You answered: FAIR']);
+});
+
 test('the answer appears word by word', () => {
   const words = question.resumed.filter(event => event.type === 'token').slice(0, 3);
   const turn = play([], ask('…'), ...question.resumed.slice(0, 4), ...words)[0];

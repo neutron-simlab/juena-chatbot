@@ -12,6 +12,8 @@ test('an answer with many formulas, also after a reload', async ({ page }) => {
   await expect(page.locator('.broken-formula, .katex-error')).toHaveCount(0);
   await expect(answer.getByRole('table')).toBeVisible();
   await expect(page.locator('.asked .katex')).toBeVisible();
+  const line = await answer.locator('hr').boundingBox(), whole = await answer.boundingBox();
+  expect(line!.width).toBeCloseTo(whole!.width, 0); // a dividing line, not a dot
   await checkAccessibility(page);
 
   const before = await answer.innerText();

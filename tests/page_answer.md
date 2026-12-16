@@ -8,6 +8,8 @@ For neutrons of wavelength \(\lambda\) scattered by the angle \(2\theta\), the m
 q = |\mathbf{k}_f - \mathbf{k}_i| = \frac{4\pi}{\lambda}\,\sin\theta \tag{1}
 \]
 
+A small-angle instrument covers about $0.003 < q < 0.5\ \text{Å}^{-1}$.
+
 The scattering length density of a layer is $\rho = \sum_j b_j / V_m$. With $\rho_{\ce{H2O}} = -0.56 \times 10^{-6}\,\angstrom^{-2}$ and $\rho_{\ce{D2O}} = 6.36 \times 10^{-6}\,\angstrom^{-2}$, a mixture with the volume fraction $\varphi$ of \ce{D2O} has
 
 $$\rho_s(\varphi) = \varphi\,\rho_{\ce{D2O}} + (1-\varphi)\,\rho_{\ce{H2O}} \tag{2}$$
@@ -48,6 +50,8 @@ $$
 | Small $q$, $qR_g \lesssim 1.3$ | $I(q) \approx I(0)\,e^{-q^2R_g^2/3}$ | $R_g$, and $R = \sqrt{5/3}\,R_g$ for a sphere |
 | Large $q$ | $I(q) \approx 2\pi\,(\Delta\rho)^2\,\frac{S}{V}\,q^{-4}$ | Surface per volume $S/V$ |
 | All $q$ | $\int_0^\infty q^2 I(q)\,\mathrm{d}q = 2\pi^2\phi(1-\phi)(\Delta\rho)^2$ | Volume fraction $\phi$ |
+
+---
 
 ### 5. Fitting
 

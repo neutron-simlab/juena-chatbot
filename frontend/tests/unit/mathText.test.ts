@@ -26,6 +26,9 @@ test.each([
   ['a centred formula keeps its lines', 'mean\n\\[\nI=\\frac{a}{b},\\qquad\n\\sigma^2=\\frac{1}{\\sum_k 1} .\n\\]\nIf', 'mean\n$$\nI=\\frac{a}{b},\\qquad\n\\sigma^2=\\frac{1}{\\sum_k 1} .\n$$\nIf'],
   ['a bare formula after a centred one', '$$\n\\sigma^2 = \\frac{1}{N}\n$$\n\\frac{a}{b}', '$$\n\\sigma^2 = \\frac{1}{N}\n$$\n$\\frac{a}{b}$'],
   ['chemistry outside a formula', raw`Dissolve it in \ce{D2O} first.`, raw`Dissolve it in $\ce{D2O}$ first.`],
+  // From a real answer: the bars ended the table cell
+  ['a bar in a formula in a table', raw`| **Intermediate** | full $|A(q)|^2$ | $\|x\|$ |`, raw`| **Intermediate** | full $\vert A(q)\vert ^2$ | $\|x\|$ |`],
+  ['a bar in a formula outside a table', raw`The amplitude $|A(q)|^2$ is real.`, raw`The amplitude $|A(q)|^2$ is real.`],
 ])('%s', (_name, text, expected) => {
   expect(prepareMath(text)).toBe(expected);
 });
@@ -52,4 +55,10 @@ test.each([
   ['a spacing correction', raw`Q \/(\AA^{-1})`],
 ])('draws %s', (_, latex) => expect(drawFormula(latex, true)).toContain('class="katex-display"'));
 
-test('reports a mistake instead of drawing half a formula', () => expect(drawFormula(raw`\frac{1}{`, false)).toBeNull());
+test.each([raw`\text{Å}^{-1}`, raw`\mathrm{Å}^{-1}`, raw`Å^{-1}`, raw`\text{\AA}^{-1}`, raw`\angstrom^{-1}`])(
+  'puts the exponent of %s as high as that of A', latex => {
+    const exponentHeight = (formula: string) => drawFormula(formula, false)!.match(/msupsub.*?top:(-?[\d.]+)em/)![1];
+    expect(exponentHeight(latex)).toBe(exponentHeight(raw`\text{A}^{-1}`));
+  });
+
+test('reports a mistake instead of drawing half a formula',() => expect(drawFormula(raw`\frac{1}{`, false)).toBeNull());

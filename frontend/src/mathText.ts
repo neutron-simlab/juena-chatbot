@@ -7,9 +7,16 @@
 import katex from 'katex';
 import 'katex/contrib/mhchem'; // chemistry: \ce{D2O}
 
+// KaTeX counts the ring of Å as part of the letter's height, so the exponent of
+// \text{Å}^{-1} sits too high. Here Å is upright, as a unit should be, and only
+// as tall as a plain A.
+const ANGSTROM = '{\\smash{\\text{\\r A}}\\vphantom{\\text{A}}}';
+
 /** Commands scientists use that KaTeX does not know by itself. */
 const MACROS = {
-  '\\angstrom': '\\AA',
+  'Å': ANGSTROM,
+  '\\AA': ANGSTROM,
+  '\\angstrom': ANGSTROM,
   '\\SI': '#1\\,\\mathrm{#2}',
   '\\unit': '\\mathrm{#1}',
   '\\num': '#1',
@@ -81,6 +88,13 @@ const wrapChemistry = (line: string) => line.split(INLINE).map((part, index) =>
 const holdPunctuation = (line: string) => line.replace(new RegExp(`${INLINE.source}([.,;:!?)])`, 'g'),
   (_match, formula: string, mark: string) => `${formula.slice(0, -1)}${mark === ':' ? '{:}' : mark}$`);
 
+/**
+ * A "|" ends a table cell even inside a formula, so `$|A|^2$` in a table falls apart.
+ * KaTeX draws `\vert` as the same bar. A "\|" stays: it is a double bar.
+ */
+const keepBarsInCells = (line: string) => !line.trimStart().startsWith('|') ? line
+  : line.split(INLINE).map((part, index) => index % 2 ? part.replace(/(?<!\\)\|/g, '\\vert ') : part).join('');
+
 /** Puts a centred formula on lines of its own. Markdown otherwise draws it small, or loses its first line. */
 function ownLines(text: string) {
   return text.replace(new RegExp(BLOCK, 'g'), (block: string, _group: string, at: number) => {
@@ -114,6 +128,6 @@ export function prepareMath(text: string, stillWriting = false) {
       .replace(/\\\((.+?)\\\)/gs, (_match, formula: string) => `$${formula}$`)
       .replace(/\\\[(.+?)\\\]/gs, (_match, formula: string) => `$$${formula}$$`);
     const wrapped = outsideBlocks(dollars, piece => piece.replace(BARE_ENVIRONMENT, block => `$$${block}$$`));
-    return ownLines(outsideBlocks(wrapped, piece => piece.split('\n').map(line => holdPunctuation(wrapChemistry(wrapNeighbours(addMissingDollar(line))))).join('\n')));
+    return ownLines(outsideBlocks(wrapped, piece => piece.split('\n').map(line => keepBarsInCells(holdPunctuation(wrapChemistry(wrapNeighbours(addMissingDollar(line)))))).join('\n')));
   }).join('');
 }
