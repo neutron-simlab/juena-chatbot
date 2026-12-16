@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from juena.core.config import global_config
+from juena.server import blablador_connect
 from juena_core.log import security_event
 from juena_core.server.database.connection import get_session_factory
 from juena_core.server.database.models import AuthSession, User, utc_now
@@ -183,7 +184,8 @@ async def check_key(service: Service, key: str, endpoint: str) -> None:
 
 
 async def change_key(session: AsyncSession, *, user_id: UUID, session_token: str,
-                     service: Service, endpoint: str, key: str | None) -> dict:
+                     service: Service, endpoint: str, key: str | None,
+                     connection_code: str | None = None) -> dict:
     """Serialize changes per owner; a failed check never replaces the saved key.
 
     Args:
@@ -195,6 +197,7 @@ async def change_key(session: AsyncSession, *, user_id: UUID, session_token: str
         endpoint: The service address the profile page showed; it must match
             the current one.
         key: The new key; None deletes the saved one.
+        connection_code: Check that the approval is still current after validation.
 
     Returns:
         The user's key status for every service.
@@ -214,6 +217,11 @@ async def change_key(session: AsyncSession, *, user_id: UUID, session_token: str
     # Logout may have happened while the upstream check was running.
     await _require_live_session(session, user_id, session_token)
     row = await session.get(UserAPICredential, (user_id, service))
+    if service == "blablador":
+        if connection_code is not None and not blablador_connect.current(user_id, session_token, connection_code):
+            raise CredentialError("This connection has ended. Please reconnect.", code="connection_ended", status=409)
+        # A manual save or removal also supersedes any approval waiting in another tab.
+        blablador_connect.discard(user_id)
     event = None
     if key is None:
         if row is not None:

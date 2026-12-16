@@ -41,8 +41,10 @@ specialists. Available tools depend on the deployment and your personal API keys
 ## Start using JüNA
 
 **If your group already runs JüNA**, ask its administrator for the website
-address. Sign in with **iffLogin**, open **My profile**, and add your personal
-Blablador API key. Tavily for web search and Context7 for software documentation
+address. Sign in with **iffLogin** and choose **Connect to Blablador**. Open the
+approval page, sign in through JSC Login if asked, check that the codes match
+and approve. Return to JüNA to chat. You can also enter an existing key in
+**My profile**. Tavily for web search and Context7 for software documentation
 are optional. See [personal API keys](deploy/PERSONAL-API-KEYS.md) for the steps.
 
 Try a question such as “How do I fit a sphere model with jscatter?” or upload

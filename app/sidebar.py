@@ -187,7 +187,7 @@ def render_sidebar() -> None:
         st.session_state.selected_provider = "blablador"
         st.caption("Blablador · your personal key")
         if not current_user.get("chat_ready", False):
-            st.warning("Add your Blablador key in My profile to chat.")
+            st.warning("Connect to Blablador to start chatting.")
 
         show_system = st.checkbox(
             "Show system messages",

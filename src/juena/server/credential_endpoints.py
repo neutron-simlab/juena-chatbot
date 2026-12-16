@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from juena.core.config import global_config
-from juena.server.credentials import CredentialError, Service, change_key, personal_key
+from juena.server import blablador_connect
+from juena.server.credentials import CredentialError, Service, change_key, personal_key, service_endpoint
 from juena_core.server.database.connection import get_db_session
 from juena_core.server.identity import SESSION_COOKIE_NAME, Principal, session_principal
 
@@ -18,6 +19,12 @@ class CredentialInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: SecretStr
     endpoint: str
+
+
+class ConnectionPoll(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_code: str
+    cancel: bool = False
 
 
 def _origin(request: Request) -> None:
@@ -48,6 +55,57 @@ async def require_chat_credentials(user: Principal, provider: str | None) -> Non
         await personal_key(str(user.id), "blablador")
     except CredentialError as error:
         raise _refusal(error) from None
+
+
+@router.post("/blablador/connect")
+async def connect_blablador(request: Request, response: Response,
+                            user: Principal = Depends(session_principal)) -> dict:
+    """Return only the public code and the generator's approval URL."""
+    _origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    if service_endpoint("blablador") != blablador_connect.API_ENDPOINT:
+        raise HTTPException(409, "Automatic setup requires the official Blablador API address.")
+    return await blablador_connect.start(user.id, request.cookies[SESSION_COOKIE_NAME])
+
+
+@router.post("/blablador/connect/poll")
+async def poll_blablador(payload: ConnectionPoll, request: Request, response: Response,
+                         user: Principal = Depends(session_principal),
+                         session: AsyncSession = Depends(get_db_session)) -> dict:
+    """Collect and save in the initiating session. Never send the key to the UI."""
+    _origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    token = request.cookies[SESSION_COOKIE_NAME]
+    code = payload.user_code
+    item = blablador_connect.current(user.id, token, code)
+    if not item:
+        return {"status": "expired"}
+    if payload.cancel:
+        blablador_connect.discard(user.id, code)
+        return {"status": "cancelled"}
+    async with item.lock:
+        if not blablador_connect.current(user.id, token, code):
+            return {"status": "expired"}
+        try:
+            status = await item.collect()
+        except HTTPException:
+            blablador_connect.discard(user.id, code)
+            raise
+        if not blablador_connect.current(user.id, token, code):
+            return {"status": "expired"}
+        if status in ("denied", "expired"):
+            blablador_connect.discard(user.id, code)
+        if status == "approved":
+            try:
+                await change_key(session, user_id=user.id, session_token=token, service="blablador",
+                                 endpoint=blablador_connect.API_ENDPOINT, key=item.key(), connection_code=code)
+            except CredentialError as error:
+                if error.code == "credential_check_unavailable":
+                    item.retry_validation()
+                    return {"status": "checking"}
+                blablador_connect.discard(user.id, code)
+                raise _refusal(error) from None
+        return {"status": status}
 
 
 @router.put("/{service}")

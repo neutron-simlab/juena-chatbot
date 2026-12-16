@@ -5,12 +5,24 @@ IFFLogin supplies the user's identity, display name and email. Each user opens
 approval resume can run. Tavily and Context7 are optional; their tools are absent
 for users without a readable key. There is no shared chat or tool key fallback.
 
-The initial screen and profile link to the
-[Blablador API access guide](https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/).
-Users create a Helmholtz Codebase personal access token with `read_user` scope,
-then select **Check and save**. The guide states a maximum token lifetime of one
-year. A token is separate from the IFFLogin session. Removing it here deletes
-JüNA's copy; revocation happens at the provider.
+## Connect to Blablador
+
+1. Sign in to JüNA with **iffLogin**. Choose **Connect to Blablador** in chat
+   or **My profile** and open the approval page in a new tab.
+2. Choose **Login with JSC** if asked. For an institutional account, select
+   **Helmholtz ID** and your institution. Use your own account.
+3. Check that you started the request, the name is **JüNA Chatbot** and the
+   code matches the one in JüNA. Review any offer to revoke older keys with
+   that name. Choose **Approve** and return to the original JüNA tab.
+4. JüNA checks the new personal key and stores it encrypted in your profile.
+   If the request expires or you close the JüNA tab, start again.
+
+An existing working key needs no change. To replace it, choose **Reconnect to
+Blablador** in **My profile**. For manual setup, paste a key there and choose
+**Check and save**. See the [Blablador API access guide](https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/)
+for expiry and renewal. Removing a key in JüNA deletes its saved copy. Revoke
+the key at the [Token Generator](https://token.blablador.fz-juelich.de/) to
+invalidate it, including any key already issued if setup was interrupted.
 
 ## Server configuration
 
@@ -62,7 +74,7 @@ personal keys, or restart services. Both gateway modes use the same command.
 3. Deploy the updated application normally. Startup creates the additive
    `user_api_credentials` table. No database reset or existing-table alteration is
    needed; users, sessions, chats and workspace identities are preserved.
-4. Existing users log in and add their personal Blablador key. Existing chats and
+4. Existing users log in and connect to Blablador. Existing chats and
    files remain accessible before key setup. Personal keys are never imported
    automatically from the old shared environment.
 5. Verify two IFFLogin users independently: save, replace and remove keys; check
@@ -90,7 +102,7 @@ a failure after the reset requires fixing the reported error and running
 The separate RAG corpus, SAML/TLS material, filesystem volumes and shared gateway
 are retained. This is a database reset, not a filesystem erasure. Other services
 on a shared host are not stopped. External chat databases are refused. Everyone
-must sign in again and add their own Blablador key in **My profile**.
+must sign in again and reconnect to Blablador.
 
 A key change applies to the next outbound model/tool request, including requests
 inside background research. Requests already sent can finish. Logout keeps the
@@ -108,8 +120,23 @@ rollback does not silently restore old credentials.
 
 `GET /auth/me` adds `chat_ready` and a `credentials` map. Each service reports
 `saved`, `available`, `endpoint`, and `validated_at`; availability means the saved
-key is readable and bound to the current endpoint, not a continuous provider
-health check. Provider checks happen only on explicit saves and actual requests.
+key is readable and bound to the current endpoint. JüNA checks the provider
+when connecting, saving a key or making a request.
+
+`POST /auth/me/credentials/blablador/connect` starts a
+[Blablador approval](https://helmholtzai-fzj.github.io/blablador-token-generator/app-integration/)
+and returns the public code and approval URL. The UI posts the code to
+`/auth/me/credentials/blablador/connect/poll` for status or includes
+`"cancel": true` to stop. Both routes require a live session and an allowed
+Origin. The API binds the request to that user and session. The user chooses
+their Blablador account separately from iffLogin.
+
+Automatic setup needs outbound HTTPS to `token.blablador.fz-juelich.de` and
+the official `BLABLADOR_BASE_URL=https://api.blablador.fz-juelich.de/v1`.
+The bundled single API worker keeps one pending request per user in memory
+for up to ten minutes. Restarting it ends pending requests. The request ID
+stays on the server. If validation is temporarily unavailable after collection,
+the worker keeps the new key encrypted and retries until the request expires.
 
 `PUT /auth/me/credentials/{service}` takes `{ "key": "…", "endpoint": "…" }`.
 `DELETE` on the same path takes the displayed `endpoint` as a query parameter.

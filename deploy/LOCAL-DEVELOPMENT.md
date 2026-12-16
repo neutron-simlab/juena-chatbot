@@ -45,8 +45,8 @@ Create your local settings file:
 
 Set `RAG_BLABLADOR_API_KEY` in `.env` to the service key for indexing and search
 embeddings. Generate `JUENA_SECRET_KEY` once using the command in `env.example`
-and keep it stable across restarts. Sign in to JüNA, open **My profile**, and add
-your personal Blablador key before chatting. Tavily and Context7 keys are optional.
+and keep it stable across restarts. Sign in to JüNA and choose **Connect to
+Blablador** or enter an existing key in **My profile**. Tavily and Context7 keys are optional.
 See [personal API keys](PERSONAL-API-KEYS.md) for setup and upgrade instructions.
 
 For an existing local `.env` from before personal API keys, run

@@ -17,7 +17,7 @@ from juena.core.config import global_config
 from juena_core.llms_providers import get_default_model
 
 from app.sidebar import render_sidebar
-from app.profile_page import render_profile_page, render_blablador_guidance
+from app.profile_page import render_profile_page
 from app.chat_interface import render_chat_interface
 from app.composer import DEFAULT_LEVEL
 from app.client_setup import initialize_client
@@ -60,6 +60,9 @@ if (
         session_token=session_token,
     )
     st.session_state.client = client
+    st.session_state.pop("blablador_request", None)
+    st.session_state.pop("blablador_notice", None)
+    st.session_state.pop("blablador_error", None)
     st.session_state.filesystem_session_scope = str(uuid4())
 
 if not client.health():
@@ -70,7 +73,6 @@ _login_route = "/auth/dev-login" if global_config.AUTH_DEV_BYPASS else "/auth/lo
 _login_query = urlencode({"return_to": global_config.UI_PUBLIC_URL})
 login_url = f"{global_config.JUENA_PUBLIC_URL.rstrip('/')}{_login_route}?{_login_query}"
 if not session_token:
-    render_blablador_guidance()
     if global_config.AUTH_DEV_BYPASS:
         st.warning(
             "Development mode: authentication is bypassed. Anyone reaching this "
@@ -80,6 +82,7 @@ if not session_token:
     else:
         st.info("Sign in with iffLogin to use JüNA.")
         st.link_button("Sign in with iffLogin", login_url, type="primary")
+    st.caption("After signing in, you can connect your personal Blablador account to start chatting.")
     st.stop()
 
 try:
@@ -139,6 +142,8 @@ if st.query_params.get("thread") != st.session_state.thread_id:
     st.query_params["thread"] = st.session_state.thread_id
 
 render_sidebar()
+if notice := st.session_state.pop("blablador_notice", None):
+    st.success(notice)
 if st.session_state.get("current_page") == "profile":
     render_profile_page()
     st.stop()
