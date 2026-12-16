@@ -25,6 +25,8 @@ x-app-image: &app-image
   build:
     context: .
     target: runtime
+    args:
+      JUENA_PAGE_BASE: ${JUENA_PAGE_BASE:-/next/}
 
 x-rag: &rag
   <<: *app-image

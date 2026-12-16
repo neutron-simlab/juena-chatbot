@@ -48,6 +48,7 @@ IFFLogin. No SAML code changes are needed for the new gateway or hostname.
 Browser (institute/VPN) → gateway :443 → chatbot :9501 (UI), :8080 (API/SAML)
                                           ├→ postgres :5432
                                           └→ juena-rag :8100 → rag-db :5432
+Gateway: / → React page (API), /classic/ → Streamlit
 Chatbot API → private bridge → OpenSandbox → rootless Podman workloads
 ```
 

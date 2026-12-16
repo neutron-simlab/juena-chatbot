@@ -139,10 +139,17 @@ them into the installed `/etc/juena-edge/nginx.with-juena.conf` by hand, and
 keep `location` blocks free of their own `add_header`, which would drop them. Do not run competing lifecycle commands from multiple
 checkouts against the same Compose project.
 
-nginx also needs the list of paths that go to the API. When a release adds one,
-such as `next` and `ui-config` for the React page, copy that `location` line
-into the installed `nginx.with-juena.conf`. Until then nginx sends the new path
-to Streamlit, which answers with its own page.
+nginx also needs JüNA's addresses. The React page has the home address `/` and
+Streamlit is at `/classic/`, where older conversations can still wait for an
+approval. `./juena prod` builds the page for the home address. The `location`
+blocks in JüNA's server block must match, so copy them into the installed
+`nginx.with-juena.conf` when a release changes them. With the blocks of an
+older release, `/` shows Streamlit and `/next/` stays blank.
+
+Write into the installed file (`cp` or `sudoedit`) instead of replacing it
+(`sed -i`, `mv`, `install`). The container holds on to the file it started
+with, and a reload would read the old one. Then test and reload as described
+under [Renewal, diagnostics and recovery](#renewal-diagnostics-and-recovery).
 
 The same applies to logging. Copy the `log_format juena_access` line and the
 JueNA server block's `access_log` and `error_log` lines into the installed

@@ -125,7 +125,7 @@ def test_gateway_routes_every_application_api_path():
 
     for path in app.openapi()["paths"]:
         assert routes_to_api(path), path
-    for path in ("/", "/_stcore/stream", "/static/app.js"):
+    for path in ("/_stcore/stream", "/static/app.js"):
         assert not routes_to_api(path), path
 
 

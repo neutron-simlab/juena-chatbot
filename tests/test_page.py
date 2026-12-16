@@ -98,12 +98,17 @@ async def test_the_page_is_served_and_checked_for_updates_before_reuse(built_pag
 
 
 @pytest.mark.parametrize("config", ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
-def test_both_gateways_send_the_page_and_its_settings_to_the_api(config: str) -> None:
-    rules = re.findall(r"location ~ (\S+) \{\s+proxy_pass http://\$(?:juena_)?backend:8080;", (ROOT / config).read_text())
+def test_both_gateways_show_the_page_at_the_home_address(config: str) -> None:
+    text = (ROOT / config).read_text()
+    page = re.search(r"location ~ (\S+) \{\s+rewrite \^ /next\$uri break;\s+proxy_pass http://\$(?:juena_)?backend:8080;", text)
+    streamlit = re.search(r"location \^~ /classic/ \{\s+rewrite (\S+) \$1 break;\s+proxy_pass http://\$(?:juena_)?backend:9501;", text)
 
-    for path in ("/next", "/next/", "/next/assets/index-abc.js", "/ui-config"):
-        assert any(re.search(rule, path) for rule in rules), path
-    assert not any(re.search(rule, "/nextcloud") for rule in rules)
+    for path in ("/", "/assets/index-abc.js", "/logo.png"):
+        assert re.search(page[1], path), path
+    for path in ("/chats", "/static/index.js", "/_stcore/health", "/classic/", "/next/"):
+        assert not re.search(page[1], path), path
+    assert re.search(streamlit[1], "/classic/_stcore/stream")[1] == "/_stcore/stream"
+    assert re.search(r"location ~ \^/next\(/\|\$\) \{\s+return 302 /\$is_args\$args;", text)
 
 
 @pytest.mark.parametrize("address", ["http://localhost:9501", "http://localhost:8080/next/"])

@@ -670,6 +670,18 @@ def test_production_compose_includes_the_journal_overlay(tmp_path: Path, shared:
                for line in commands if " compose -p juena-chatbot " in line)
 
 
+def test_production_builds_the_page_for_the_home_address(tmp_path: Path) -> None:
+    """Both gateways serve it there; built for /next/ it would stay blank."""
+
+    env = _production_launcher(tmp_path)
+    docker = tmp_path / "bin/docker"
+    docker.write_text(docker.read_text().replace('"$*" >>', '"$* page=$JUENA_PAGE_BASE" >>'))
+    result, commands = _production_run(tmp_path, env, "prod", "build")
+
+    assert result.returncode == 0, result.stderr
+    assert commands[-1].endswith("build juena-chatbot page=/")
+
+
 # --- production Langfuse ------------------------------------------------------
 
 
