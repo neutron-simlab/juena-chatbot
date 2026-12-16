@@ -284,7 +284,7 @@ async def test_supervisor_assembly_registers_both_specialists(
 
     def fake_build_chat_model(**kwargs: Any) -> object:
         created.setdefault("model_calls", []).append(kwargs)
-        if kwargs["model"].startswith("90 - Qwen 3.8-Flash-Next"):
+        if kwargs["model"].startswith("Qwen 3.8 Flash Next"):
             return specialist_summarizer_model
         return supervisor_model if kwargs["model"] == "user-model" else summarizer_model
 
@@ -351,10 +351,7 @@ async def test_supervisor_assembly_registers_both_specialists(
         },
         {
             "provider": "blablador",
-            "model": (
-                "90 - Qwen 3.8-Flash-Next-125B-AWQ-W4A16 on Juwels Booster - "
-                "An excellent model from September 2026"
-            ),
+            "model": "Qwen 3.8 Flash Next 125B - strong general model, ~940k context",
             "temperature": 0.0,
             "max_tokens": 32_768,
         },
