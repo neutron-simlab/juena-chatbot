@@ -186,7 +186,7 @@ test.describe('typing @ in the message box', () => {
     await expect(questions(page).last()).toContainText('Ask @nobody');
   });
 
-  test('Enter waits until the files are listed', async ({ page }) => {
+  test('Enter and Tab wait until the files are listed', async ({ page }) => {
     await withFiles(page);
     let answer = () => {};
     const waiting = new Promise<void>(resolve => { answer = resolve; });
@@ -195,6 +195,8 @@ test.describe('typing @ in the message box', () => {
     await expect(page.getByText('Looking for files…')).toBeVisible();
     await box(page).press('Enter');
     await expect(box(page)).toHaveValue('@scan');
+    await box(page).press('Tab');
+    await expect(box(page)).toBeFocused();
     answer();
     await expect(options(page)).toHaveCount(1);
   });

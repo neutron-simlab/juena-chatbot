@@ -92,8 +92,8 @@ export function useMentions({ enabled, thread, field, text, onText, onExpired }:
     if (event.key === 'Escape') setTyped({ ...typed, closed: true });
     else if (move && shown.length) setMarked((current + move + shown.length) % shown.length);
     else if (chosen && shown.length) pick(shown[current]);
-    // Nothing is sent while the files are still on their way.
-    else if (!(chosen && event.key === 'Enter' && !files)) return false;
+    // While the files are still on their way, nothing is sent and the cursor stays.
+    else if (!chosen || files) return false;
     event.preventDefault();
     return true;
   };
