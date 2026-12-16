@@ -13,7 +13,7 @@ from langchain_core.runnables import RunnableLambda
 
 import app.composer as composer
 from juena.agents.levels import (
-    NEUTRON_LEVELS, PHYSICS_ONLY, SINGLE_SOURCE, SPECIALIST_LEVELS, NeutronAnswerMiddleware,
+    FOLLOW_UP, NEUTRON_LEVELS, PHYSICS_ONLY, SINGLE_SOURCE, SPECIALIST_LEVELS, NeutronAnswerMiddleware,
 )
 from juena.agents.specialists.neutron_research import agent as neutron_agent
 from juena.agents.specialists.neutron_research import tools as neutron_tools
@@ -184,108 +184,246 @@ def test_the_composer_tools_are_disabled_while_a_response_runs() -> None:
     assert page.selectbox[0].disabled
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("level", "physics_only"), [("balanced", False), ("deep", False), ("deep", True)])
-async def test_neutron_stops_rephrased_queries_and_still_reports(monkeypatch, level, physics_only):
+def _scripted_neutron(monkeypatch, batches, *, page="Table with units", checkpointer=None):
+    """Build the real neutron graph with a scripted model and fake web tools.
+
+    Returns the graph, the web calls that ran, and the tools offered on each model turn.
+    """
     from langchain.tools import tool
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
     from langchain_core.messages import AIMessage
 
     from juena.agents import personal_tools
 
-    calls = []
-    offered = []
+    ran, offered = [], []
 
     @tool
     async def tavily_search(query: str) -> dict:
-        """Return the same evidence with different search metadata."""
-        calls.append(query)
-        return {"query": query, "results": [{"url": "https://example.org", "content": "Same", "score": len(calls)}]}
+        """Return the same evidence for every query."""
+        ran.append(query)
+        return {"query": query, "results": [{"url": "https://example.org", "content": "Same"}]}
+
+    @tool
+    async def tavily_extract(url: str, query: str | None = None) -> str:
+        """Return a page."""
+        ran.append(url)
+        return f"Source: {url}\n\n{page}"
 
     class ToolModel(FakeMessagesListChatModel):
         def bind_tools(self, tools, **kwargs):
             offered.append({t["function"]["name"] if isinstance(t, dict) else t.name for t in tools})
             return self
 
+    report = ("SpecialistReport", {"status": "completed", "finding": "Limited evidence"})
     model = ToolModel(responses=[
-        *(AIMessage(content="", tool_calls=[
-            {"name": "tavily_search", "args": {"query": str(i)}, "id": f"query-{i}"},
-        ]) for i in range(4)),
-        AIMessage(content="", tool_calls=[{
-            "name": "SpecialistReport", "id": "report",
-            "args": {"status": "completed", "finding": "Limited evidence"},
-        }]),
+        AIMessage(content="", tool_calls=[
+            {"name": name, "args": args, "id": f"{turn}-{i}"} for i, (name, args) in enumerate(batch)
+        ])
+        for turn, batch in enumerate([*batches, [report]])
     ])
     monkeypatch.setattr(neutron_agent, "build_chat_model", lambda **kwargs: model)
+    monkeypatch.setattr(neutron_tools, "tavily_extract", tavily_extract)
     monkeypatch.setattr(personal_tools, "personal_key", AsyncMock(return_value="fake-key"))
     graph = neutron_agent.build_neutron_research_specialist(
-        tavily_tool=tavily_search, summarizer_model=model, fallback_models=[],
+        tavily_tool=tavily_search, summarizer_model=model, fallback_models=[], checkpointer=checkpointer,
     )["runnable"]
-    context = RuntimeModelContext(provider="blablador", model="fake", user_id="user-a", level=level)
-    objective = f"{PHYSICS_ONLY} Explain contrast." if physics_only else "Find the missing fact."
-    result = await graph.ainvoke({"messages": [("user", objective)]}, context=context)
-    if physics_only:
-        assert not calls
-        assert offered[0] == {"ask_user", "SpecialistReport"}
-    else:
-        assert calls == ["0", "1", "2"]
-        assert {"tavily_search", "tavily_extract"} <= offered[2]
-        assert not {"tavily_search", "tavily_extract"} & offered[3]
-        assert "read_file" in offered[3]
-        assert offered[4] == {"SpecialistReport"}
+    return graph, ran, offered
+
+
+def _neutron_context(level):
+    return RuntimeModelContext(provider="blablador", model="fake", user_id="user-a", level=level)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("level", "prefix", "searches"), [
+    ("balanced", "", 3), ("deep", "", 4), ("deep", SINGLE_SOURCE, 3), ("deep", FOLLOW_UP, 3),
+    ("balanced", PHYSICS_ONLY, 1), ("deep", PHYSICS_ONLY, 1),
+])
+async def test_each_kind_of_neutron_question_gets_its_own_searches(monkeypatch, level, prefix, searches):
+    """A physics question can still check one fact; it never loses the web completely."""
+    graph, ran, offered = _scripted_neutron(
+        monkeypatch, [[("tavily_search", {"query": str(i)})] for i in range(4)],
+    )
+
+    result = await graph.ainvoke({"messages": [("user", f"{prefix} What is it?")]}, context=_neutron_context(level))
+
+    assert ran == [str(i) for i in range(searches)]
+    assert all("tavily_search" in tools for tools in offered[:searches])
+    assert ("tavily_search" in offered[4]) is (searches == 4)
+    # The page read has its own allowance, so a found source can still be opened.
+    assert "tavily_extract" in offered[4]
+    if prefix == PHYSICS_ONLY:
+        assert offered[0] == {"ask_user", "read_file", "tavily_search", "tavily_extract", "SpecialistReport"}
     assert "Finding: Limited evidence" in result["messages"][-1].content
 
 
 @pytest.mark.asyncio
-async def test_search_ceiling_keeps_targeted_verification_and_fresh_evidence_resets_stalls():
-    from langchain.agents.middleware import ModelRequest
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+async def test_a_spent_web_allowance_leaves_three_local_steps_and_then_the_report(monkeypatch):
+    """Enough to search a saved page, read it and write it up, but no endless listing."""
+    web = [*(("tavily_search", {"query": str(i)}) for i in range(3)),
+           *(("tavily_extract", {"url": f"https://{i}.org"}) for i in range(2))]
+    graph, ran, offered = _scripted_neutron(monkeypatch, [
+        web,
+        [("grep", {"pattern": "units", "path": "/"})],
+        [("read_file", {"file_path": "/large_tool_results/page"})],
+        [("write_file", {"file_path": "/findings/table.md", "content": "Units"})],
+    ])
 
-    from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
+    await graph.ainvoke({"messages": [("user", "Find it.")]}, context=_neutron_context("balanced"))
 
-    middleware = NeutronWebMiddleware()
-    runtime = SimpleNamespace(context={"level": "deep"})
-    state = {"messages": [HumanMessage(content=f"{SINGLE_SOURCE} Verify a table.")]}
-    state.update(middleware.before_agent(state, runtime))
-    assert state["web_remaining"] == {"tavily_search": 3, "tavily_extract": 2}
-    state["web_remaining"]["tavily_search"] = 0
-    tools = [SimpleNamespace(name=name) for name in ("tavily_search", "tavily_extract", "read_file")]
-    request = ModelRequest(model=None, messages=state["messages"], system_message=SystemMessage(content="Research"),
-                           tools=tools, runtime=runtime, state=state)
-    handler = AsyncMock()
-    await middleware.awrap_model_call(request, handler)
-    assert [t.name for t in handler.call_args.args[0].tools] == ["tavily_extract", "read_file"]
-
-    for i, (content, stalled) in enumerate([
-        ("Extraction failed", 1),
-        ("Source: https://example.org\n\nTable with units", 0),
-        ("Source: https://example.org\nTable  with units", 1),
-    ]):
-        state["messages"].extend([
-            AIMessage(content=""),
-            ToolMessage(tool_call_id=str(i), name="tavily_extract", content=content),
-        ])
-        state.update(middleware.before_model(state, runtime))
-        assert state["web_stalled"] == stalled
+    assert len(ran) == 5
+    assert offered[1:] == [{"grep", "read_file", "write_file", "edit_file", "SpecialistReport"}] * 3 + [{"SpecialistReport"}]
 
 
 @pytest.mark.asyncio
-async def test_supervisor_uses_recorded_turn_level_for_neutron_scope():
+@pytest.mark.parametrize(("left", "says"), [
+    ({"tavily_search": 3, "tavily_extract": 2}, None),
+    ({"tavily_search": 0, "tavily_extract": 2}, "0 web searches and 2 page reads"),
+    ({"tavily_search": 0, "tavily_extract": 0}, "no tool can search again"),
+])
+async def test_the_model_reads_last_how_much_web_is_left(left, says):
+    """In the system prompt it overlooked this and kept planning another search."""
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
+
+    messages = [HumanMessage(content="Find it.")]
+    request = ModelRequest(model=None, messages=messages, system_message=SystemMessage(content="Research"), tools=[],
+                           state={"messages": messages, "web_scope": "", "web_remaining": left, "local_rounds": 0})
+    handler = AsyncMock()
+    await NeutronWebMiddleware().awrap_model_call(request, handler)
+
+    sent = handler.call_args.args[0]
+    assert sent.system_message.text == "Research"
+    assert sent.messages[0] is messages[0]
+    if says:
+        assert says in sent.messages[-1].text
+    else:
+        assert sent.messages == messages
+
+
+@pytest.mark.asyncio
+async def test_long_pages_do_not_end_web_research(monkeypatch):
+    """Pages this long are saved to a file and replaced by a notice in the chat."""
+    page = "\n".join(f"row {i} of the table" for i in range(6000))
+    graph, ran, offered = _scripted_neutron(monkeypatch, [
+        [("tavily_extract", {"url": "https://a.org"})],
+        [("tavily_extract", {"url": "https://b.org"})],
+        [("tavily_search", {"query": "next"})],
+    ], page=page)
+
+    result = await graph.ainvoke({"messages": [("user", "Read both.")]}, context=_neutron_context("deep"))
+
+    pages = [m for m in result["messages"] if m.type == "tool" and m.name == "tavily_extract"]
+    assert all("Tool result too large" in m.text for m in pages)
+    assert {"tavily_search", "tavily_extract"} <= offered[2]
+    assert ran[-1] == "next"
+
+
+@pytest.mark.asyncio
+async def test_a_question_asked_before_the_web_limits_existed_can_be_answered(monkeypatch):
+    from langchain.agents.middleware import AgentMiddleware
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+
+    saver, config = InMemorySaver(), {"configurable": {"thread_id": "paused"}}
+    with monkeypatch.context() as before_update:
+        before_update.setattr(neutron_agent, "NeutronWebMiddleware", AgentMiddleware)
+        graph, _, _ = _scripted_neutron(
+            before_update, [[("ask_user", {"question": "Which?", "options": ["a", "b"]})]], checkpointer=saver,
+        )
+        paused = await graph.ainvoke({"messages": [("user", "Find it.")]}, config, context=_neutron_context("balanced"))
+    assert paused["__interrupt__"]
+
+    graph, ran, _ = _scripted_neutron(monkeypatch, [[("tavily_search", {"query": "after"})]], checkpointer=saver)
+    result = await graph.ainvoke(Command(resume="a"), config, context=_neutron_context("balanced"))
+
+    assert ran == ["after"]
+    assert "Finding: Limited evidence" in result["messages"][-1].content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("level", "specialists", "steered", "length_rule"), [
+    ("balanced", [], False, None),
+    ("balanced", ["neutron-research-specialist"], False, "aim for 120 words"),
+    ("deep", ["neutron-research-specialist"], False, "aim for 180 words"),
+    ("balanced", ["neutron-research-specialist"], True, "aim for 120 words"),
+    ("balanced", ["software-specialist"], False, None),
+    ("balanced", ["software-specialist", "neutron-research-specialist"], False, None),
+])
+async def test_only_neutron_answers_get_the_length_rule(level, specialists, steered, length_rule):
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    def delegation(name):
+        return AIMessage(content="", tool_calls=[{
+            "name": "task", "id": name, "args": {"description": "Question", "subagent_type": name},
+        }])
+
+    # An earlier turn's neutron answer says nothing about this one.
+    messages = [HumanMessage(content="Earlier"), delegation("neutron-research-specialist"), HumanMessage(content="Now"),
+                *(delegation(name) for name in specialists)]
+    if steered:
+        messages.append(HumanMessage(content="In nm, please", additional_kwargs={"steering": {}}))
+    request = ModelRequest(model=None, messages=messages, system_message=SystemMessage(content="Delegate."),
+                           state={"turn_level": level, "messages": messages})
+    handler = AsyncMock()
+    await NeutronAnswerMiddleware(neutron_agent.NEUTRON_RESEARCH_SPECIALIST_NAME).awrap_model_call(request, handler)
+    prompt = handler.call_args.args[0].system_message.text
+
+    assert PHYSICS_ONLY in prompt and "requested citations" in prompt
+    if length_rule:
+        assert length_rule in prompt
+    else:
+        assert "words" not in prompt and "final neutron answer" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("level", "objectives", "sent"), [
+    ("deep", ["First", "Second"], ["First", f"{FOLLOW_UP} Second"]),
+    # These already carry an allowance no larger than a follow-up's.
+    ("deep", ["First", f"{PHYSICS_ONLY} Second"], ["First", f"{PHYSICS_ONLY} Second"]),
+    (None, ["First", "Second"], ["First", "Second"]),
+])
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_only_a_repeated_neutron_delegation_in_one_turn_is_a_follow_up(level, objectives, sent, parallel):
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langgraph.prebuilt.tool_node import ToolCallRequest
+
+    neutron = neutron_agent.NEUTRON_RESEARCH_SPECIALIST_NAME
+
+    def delegation(objective, name=neutron):
+        return {"name": "task", "id": objective, "type": "tool_call",
+                "args": {"description": objective, "subagent_type": name}}
+
+    software = delegation("Code", "software-specialist")
+    calls = [delegation(objective) for objective in objectives]
+    batches = [[software, *calls]] if parallel else [[software], *([call] for call in calls)]
+    messages = [HumanMessage(content="Earlier"), AIMessage(content="", tool_calls=[delegation("Old")]),
+                HumanMessage(content="Now"), *(AIMessage(content="", tool_calls=batch) for batch in batches)]
+    middleware = NeutronAnswerMiddleware(neutron)
+    received = []
+    for call in [software, *calls]:
+        handler = AsyncMock()
+        await middleware.awrap_tool_call(ToolCallRequest(
+            tool_call=call, tool=None, runtime=None, state={"turn_level": level, "messages": messages},
+        ), handler)
+        received.append(handler.call_args.args[0].tool_call["args"]["description"])
+
+    assert received == ["Code", *sent]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_a_level_leaves_the_supervisor_prompt_alone():
     from langchain.agents.middleware import ModelRequest
     from langchain_core.messages import SystemMessage
 
-    middleware = NeutronAnswerMiddleware()
-    for level, phrase in [("balanced", "direct result"), ("deep", "competing"), (None, None)]:
-        request = ModelRequest(model=None, messages=[], system_message=SystemMessage(content="Delegate."),
-                               state={"turn_level": level})
-        handler = AsyncMock()
-        await middleware.awrap_model_call(request, handler)
-        prompt = handler.call_args.args[0].system_message.text
-        if phrase:
-            assert PHYSICS_ONLY in prompt and phrase in prompt
-            assert "requested citations" in prompt
-        else:
-            assert prompt == "Delegate."
+    request = ModelRequest(model=None, messages=[], system_message=SystemMessage(content="Delegate."),
+                           state={"turn_level": None, "messages": []})
+    handler = AsyncMock()
+    await NeutronAnswerMiddleware(neutron_agent.NEUTRON_RESEARCH_SPECIALIST_NAME).awrap_model_call(request, handler)
+    assert handler.call_args.args[0] is request
 
 
 def test_web_limit_still_applies_when_the_model_batches_a_report_with_a_search():
@@ -299,10 +437,11 @@ def test_web_limit_still_applies_when_the_model_batches_a_report_with_a_search()
     state.update(middleware.before_agent(state, runtime))
     state["messages"].extend([
         AIMessage(content="", tool_calls=[
-            {"name": "tavily_search", "args": {"query": "diffraction"}, "id": "search"},
+            {"name": "tavily_search", "args": {"query": "diffraction"}, "id": "search-1"},
+            {"name": "tavily_search", "args": {"query": "diffraction again"}, "id": "search-2"},
             {"name": "SpecialistReport", "args": {}, "id": "report"},
         ]),
         ToolMessage(tool_call_id="report", name="SpecialistReport", content="Reported."),
     ])
     update = middleware.after_model(state, runtime)
-    assert [message.tool_call_id for message in update["messages"]] == ["search"]
+    assert [message.tool_call_id for message in update["messages"]] == ["search-2"]

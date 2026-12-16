@@ -2,134 +2,167 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Annotated
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import PrivateStateAttr
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from typing_extensions import NotRequired
 
-from juena.agents.levels import PHYSICS_ONLY, SINGLE_SOURCE
+from juena.agents.levels import FOLLOW_UP, PHYSICS_ONLY, SINGLE_SOURCE
 
 _LIMITS = {
     "balanced": {"tavily_search": 3, "tavily_extract": 2},
     "deep": {"tavily_search": 10, "tavily_extract": 5},
 }
+# The supervisor can mistake "I know this" for "this needs no source", so a
+# physics question keeps enough web access to check its decisive fact.
+_PHYSICS_LIMITS = {"tavily_search": 1, "tavily_extract": 1}
+_PHYSICS_TOOLS = {"ask_user", "read_file", *_PHYSICS_LIMITS}
+# What is left to do once the web is spent: search and read a saved page, and
+# write required findings. With every tool still open, the model sometimes kept
+# calling ls and grep without a purpose, because it must always call a tool.
+_LOCAL_TOOLS = {"grep", "read_file", "write_file", "edit_file"}
+_LOCAL_ROUNDS = 3
+# How to work on each kind of question, added to the system prompt.
+_NOTES = {
+    PHYSICS_ONLY: (
+        "Answer this physics question from established principles. Do not browse to "
+        "confirm a textbook mechanism. A requested measured value, the size or "
+        "direction of a measured effect, an instrument fact or a disputed claim needs "
+        "a source even if you are sure of it. Check the decisive one with the one "
+        "search and one page read you have. In limitations, list every such fact you "
+        "state from memory as not checked. For a qualitative question use relative "
+        "magnitudes only and omit example numbers. State what is held "
+        "fixed. Check whether each trend can reverse if an assumption changes. "
+        "Discuss only the leading alternatives. Observations may support several "
+        "causes at once. Do not assign a unique cause to a non-unique signature. If you "
+        "suggest a check, name the quantity to compare, with anything the check itself "
+        "changes divided out, such as concentration, thickness or counting time."
+    ),
+    SINGLE_SOURCE: (
+        "Use the specified source only. If given a URL, extract it directly. For a "
+        "table read the full page without a query and check the header. Search only "
+        "to locate the source or a mirror. Report just the requested facts and link. Add "
+        "nothing about the subject that the source does not say, not even as background."
+    ),
+    FOLLOW_UP: (
+        "An earlier run already worked on this question. Build on what the objective "
+        "says it established, search only for what is still missing, then report."
+    ),
+}
+# Sent as the last message. In the system prompt the model overlooked these,
+# still wanted one more search, and filled the report with a placeholder.
+_WEB_NAMES = {"tavily_search": "web searches", "tavily_extract": "page reads"}
+_ONE_SPENT = (
+    "Web allowance left for this task: {left}. Use it only to close a gap that "
+    "matters for the answer. Otherwise write the SpecialistReport now."
+)
+_WEB_SPENT = (
+    "Your web searches and page reads for this task are used up, and no tool can search "
+    "again. Do not plan another search. Write the SpecialistReport now from the evidence "
+    "above, with the actual result in `finding`, the sources in `evidence` and every open "
+    "gap in `limitations`. Use a local tool first only to read a page that was saved to a "
+    "file, or to write findings the objective asks for."
+)
 # Keep the existing ceiling for API clients that send no thinking level.
 _UNLEVELLED = {"tavily_search": 20, "tavily_extract": 6}
 
 
 class WebState(AgentState):
+    """What one delegation may still do on the web."""
+
     web_scope: NotRequired[Annotated[str, PrivateStateAttr]]
-    wrap_up: NotRequired[Annotated[bool, PrivateStateAttr]]
     web_remaining: NotRequired[Annotated[dict[str, int], PrivateStateAttr]]
-    web_seen: NotRequired[Annotated[list[str], PrivateStateAttr]]
-    web_stalled: NotRequired[Annotated[int, PrivateStateAttr]]
+    local_rounds: NotRequired[Annotated[int, PrivateStateAttr]]
 
 
-def _evidence(message: ToolMessage) -> list[str]:
-    """Ignore search wording, ranking, scores and response times."""
-    if message.status == "error":
-        return []
-    if message.name == "tavily_extract":
-        return [message.text] if message.text.startswith("Source: ") else []
-    try:
-        search = json.loads(message.text)
-    except ValueError:
-        return []
-    if not isinstance(search, dict):
-        return []
-    return [
-        f"{hit.get('url')} {hit['content']}"
-        for hit in search.get("results") or [] if isinstance(hit, dict) and hit.get("content")
-    ]
+def _remaining(state) -> dict[str, int]:
+    """Return the web calls left.
+
+    A delegation that paused for the user before these limits existed has none
+    recorded, because a resume does not run ``before_agent`` again.
+
+    Args:
+        state: The specialist's state.
+
+    Returns:
+        The calls left for each web tool.
+    """
+    return state.get("web_remaining", _UNLEVELLED)
 
 
 class NeutronWebMiddleware(AgentMiddleware):
-    """Count parallel calls before dispatch. One completed batch is one progress check."""
+    """Count web calls, including parallel ones, before they run and refuse the rest."""
 
     state_schema = WebState
 
     def before_agent(self, state, runtime):
+        """Set the delegation's allowance from its level and the objective's prefix.
+
+        Args:
+            state: The specialist's state, ending with the objective.
+            runtime: The LangGraph runtime, whose context names the level.
+
+        Returns:
+            The state update.
+        """
         context = runtime.context
         level = context.get("level") if isinstance(context, dict) else getattr(context, "level", None)
         objective = state["messages"][-1].text.lstrip()
-        scope = next((tag for tag in (PHYSICS_ONLY, SINGLE_SOURCE) if objective.startswith(tag)), "")
+        scope = next((tag for tag in (PHYSICS_ONLY, SINGLE_SOURCE, FOLLOW_UP) if objective.startswith(tag)), "")
         limits = _LIMITS.get(level, _UNLEVELLED)
         if scope == PHYSICS_ONLY:
-            limits = dict.fromkeys(limits, 0)
-        elif scope == SINGLE_SOURCE:
+            limits = _PHYSICS_LIMITS
+        elif scope:
             limits = _LIMITS["balanced"]
-        return {
-            "web_scope": scope, "web_remaining": limits.copy(),
-            "web_seen": [], "web_stalled": 0, "wrap_up": False,
-        }
-
-    def before_model(self, state, runtime):
-        seen = set(state["web_seen"])
-        batch = set()
-        web = False
-        for message in reversed(state["messages"]):
-            if isinstance(message, AIMessage):
-                break
-            if isinstance(message, ToolMessage) and message.name in _UNLEVELLED:
-                web = True
-                for text in _evidence(message):
-                    batch.add(hashlib.sha256(" ".join(text.split()).encode()).hexdigest())
-        if not web:
-            return None
-        stalled = 0 if batch - seen else state["web_stalled"] + 1
-        update = {"web_seen": sorted(seen | batch), "web_stalled": stalled}
-        if stalled >= 2:
-            update["web_remaining"] = dict.fromkeys(state["web_remaining"], 0)
-        return update
+        return {"web_scope": scope, "web_remaining": limits.copy(), "local_rounds": 0}
 
     async def awrap_model_call(self, request, handler):
-        remaining = request.state["web_remaining"]
+        """Offer only the tools still allowed and tell the model what that means.
+
+        Args:
+            request: The model request.
+            handler: Calls the model.
+
+        Returns:
+            The model's response.
+        """
+        remaining = _remaining(request.state)
+        scope = request.state.get("web_scope", "")
         tools = [t for t in request.tools if remaining.get(t.name, 1) > 0]
-        if request.state["web_scope"] == PHYSICS_ONLY:
-            tools = [t for t in tools if t.name == "ask_user"]
-            note = (
-                "This is a self-contained physics question. Submit the report from established "
-                "principles. For a qualitative question use relative magnitudes only. Omit "
-                "tabulated values, example numbers and digressions. State what is held "
-                "fixed. Check whether each trend can reverse if an assumption changes. "
-                "Discuss only the leading alternatives. Observations may support several "
-                "causes at once. Do not assign a unique cause to a non-unique signature."
-            )
-        elif not any(remaining.values()):
-            # Allow one final local batch for an offloaded table or required findings.
-            if request.state["wrap_up"]:
-                tools = []
-            note = (
-                "Web research is finished. Complete any required local reads or findings "
-                "and submit the report now. State gaps in limitations."
-            )
-        elif request.state["web_scope"] == SINGLE_SOURCE:
-            note = (
-                "Use the specified source only. If given a URL, extract it directly. For a "
-                "table read the full page without a query and check the header. Search only "
-                "to locate the source or a mirror. Report just the requested facts and link."
-            )
-        elif len(tools) == len(request.tools):
-            return await handler(request)
-        else:
-            note = (
-                "A web tool has reached its limit. Use only the available tools for "
-                "essential verification, then report."
-            )
-        blocks = [*request.system_message.content_blocks, {"type": "text", "text": note}]
-        return await handler(request.override(tools=tools, system_message=SystemMessage(content_blocks=blocks)))
+        if scope == PHYSICS_ONLY:
+            tools = [t for t in tools if t.name in _PHYSICS_TOOLS]
+        messages = request.messages
+        if not any(remaining.values()):
+            rounds_left = _LOCAL_ROUNDS - request.state.get("local_rounds", 0)
+            tools = [t for t in tools if t.name in _LOCAL_TOOLS] if rounds_left > 0 else []
+            messages = [*messages, HumanMessage(content=_WEB_SPENT)]
+        elif not all(remaining.values()):
+            left = " and ".join(f"{count} {_WEB_NAMES[name]}" for name, count in remaining.items())
+            messages = [*messages, HumanMessage(content=_ONE_SPENT.format(left=left))]
+        system = request.system_message
+        if scope:
+            system = SystemMessage(content_blocks=[*system.content_blocks, {"type": "text", "text": _NOTES[scope]}])
+        return await handler(request.override(tools=tools, messages=messages, system_message=system))
 
     def after_model(self, state, runtime):
+        """Spend the allowance on the model's web calls in order and refuse the rest.
+
+        Args:
+            state: The specialist's state, holding the model's latest message.
+            runtime: Unused.
+
+        Returns:
+            The new allowance and the refusals, or None when nothing changed.
+        """
         # Registered last, so this runs before the shared budget counts the batch.
         # A structured report can already have a ToolMessage after the batch.
         message = next((m for m in reversed(state["messages"]) if isinstance(m, AIMessage)), None)
         if message is None:
             return None
-        remaining = state["web_remaining"].copy()
+        before = _remaining(state)
+        remaining = before.copy()
         refused = []
         for call in message.tool_calls:
             name = call["name"]
@@ -143,10 +176,10 @@ class NeutronWebMiddleware(AgentMiddleware):
                     content=f"Web limit reached for {name}. Finish from available evidence and state any gaps.",
                 ))
         update = {}
-        if remaining != state["web_remaining"]:
+        if remaining != before:
             update["web_remaining"] = remaining
         elif not any(remaining.values()):
-            update["wrap_up"] = True
+            update["local_rounds"] = state.get("local_rounds", 0) + 1
         if refused:
             update["messages"] = refused
         return update or None

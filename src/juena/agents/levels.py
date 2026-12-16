@@ -22,7 +22,7 @@ does not import the agent runtime this module needs.
 from __future__ import annotations
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from juena_core.agents.specialist_outcome import ReportWhenToolsRunOutMiddleware
 from juena_core.agents.specialist_runtime import SPECIALIST_TOOL_CALL_LIMIT
@@ -66,6 +66,8 @@ SPECIALIST_LEVELS: dict[str, Level] = {
 
 PHYSICS_ONLY = "[physics]"
 SINGLE_SOURCE = "[source]"
+#: Added by the server, not the model: see NeutronAnswerMiddleware.
+FOLLOW_UP = "[follow-up]"
 
 NEUTRON_LEVELS = {
     "balanced": Level(
@@ -92,40 +94,115 @@ NEUTRON_LEVELS = {
 }
 
 
+def _delegations(messages) -> list[dict]:
+    """Return the supervisor's calls to specialists since the user's message, in order.
+
+    Args:
+        messages: The supervisor's chat history.
+
+    Returns:
+        The ``task`` calls.
+    """
+    calls = []
+    for message in reversed(messages):
+        # Guidance sent while a response runs does not start a new turn.
+        if isinstance(message, HumanMessage) and "steering" not in message.additional_kwargs:
+            break
+        if isinstance(message, AIMessage):
+            calls = [call for call in message.tool_calls if call["name"] == "task"] + calls
+    return calls
+
+
 class NeutronAnswerMiddleware(AgentMiddleware):
-    """Preserve the turn's scientific depth through delegation and final synthesis."""
+    """Tell the supervisor how to delegate a neutron question and how to answer it.
+
+    The answer rules, including the length, are added only when the neutron
+    specialist alone worked on the turn, so software answers keep their detail.
+
+    Every delegation starts a new web allowance, so delegating again in the
+    same turn would double it. Such a call is marked as a follow-up, which
+    gets the smaller allowance.
+    """
+
+    def __init__(self, specialist_name: str) -> None:
+        """Initialize the middleware.
+
+        Args:
+            specialist_name: The name the supervisor calls the neutron specialist by.
+        """
+        super().__init__()
+        self.specialist_name = specialist_name
 
     async def awrap_model_call(self, request, handler):
+        """Add the turn's neutron guidance to the supervisor's system prompt.
+
+        Args:
+            request: The model request.
+            handler: Calls the model.
+
+        Returns:
+            The model's response.
+        """
         level = request.state.get(TURN_LEVEL_KEY)
         if level not in NEUTRON_LEVELS:
             return await handler(request)
-        guidance = (
-            "Unless the user asks for detail, aim for 120 words. Give the direct result "
-            "and its conditions. Preserve uncertainty even when brief. Include a practical "
-            "check only if asked, and say what it would suggest without claiming proof. "
-            "Omit optional examples and assumptions about the sample."
-            if level == "balanced"
-            else "For a lookup, give only the requested values, conditions and citation. "
-            "Never infer how a configuration works from a different one. For a conceptual "
-            "question, aim for 180 words unless more detail is requested. Explain the mechanism "
-            "and the assumption that most affects the result. Use only the governing relation. "
-            "For competing explanations give one discriminating check, what each outcome "
-            "would suggest and what could still coexist. Stop there."
-        )
         note = (
             f"For the neutron specialist in {NEUTRON_LEVELS[level].label} mode, start the task "
-            f"description with {PHYSICS_ONLY} when established physics alone can answer the "
-            "question, including conceptual explanations and qualitative diagnoses. "
-            "This disables browsing. For a lookup from one specified page or table, use "
-            f"{SINGLE_SOURCE} instead. Omit both prefixes for files, findings, general numeric "
-            "lookups, instrument comparisons, literature, requested citations across sources "
+            f"description with {PHYSICS_ONLY} when the question asks how or why and established "
+            "physics alone can answer it, including conceptual explanations, derivations and "
+            "qualitative diagnoses. This leaves one search and one page read. Being sure of "
+            "an answer is not a reason to use it. For a lookup from one specified page or table, "
+            f"use {SINGLE_SOURCE} instead. Omit both prefixes for files, findings, measured or "
+            "tabulated values, the size or direction of a measured effect, instrument facts and "
+            "comparisons, literature, requested citations across sources, disputed claims "
             "or uncertain facts that need checking. "
             "For a standalone question the description is just the prefix if applicable and "
             "the verbatim question. Do not expand it into a list of subtasks. "
-            "Do not restart a finished search. In your final neutron answer omit unrequested "
-            "numerical examples, extra table columns and tangential advice. Keep only claims "
-            "that follow under the stated conditions. Express non-unique diagnoses as hypotheses. "
-            + guidance
+            "Do not restart a finished search."
         )
+        calls = _delegations(request.state["messages"])
+        if calls and all(call["args"].get("subagent_type") == self.specialist_name for call in calls):
+            note += (
+                " In your final neutron answer omit unrequested "
+                "numerical examples, percentages, extra table columns and tangential advice. Keep "
+                "only claims that follow under the stated conditions. Express non-unique diagnoses "
+                "as hypotheses. If the report lists a fact you use as not checked, say so. "
+                "After each looked-up fact put a Markdown link to its page, with the full URL "
+                "from the report. Never make up a URL. "
+            ) + (
+                "Unless the user asks for detail, aim for 120 words. Give the direct result "
+                "and its conditions. Preserve uncertainty even when brief. Include a practical "
+                "check only if asked, and say what it would suggest without claiming proof. "
+                "Omit optional examples and assumptions about the sample."
+                if level == "balanced"
+                else "For a lookup, give only the requested values, conditions and citation. "
+                "Never infer how a configuration works from a different one. For a conceptual "
+                "question, aim for 180 words unless more detail is requested. Explain the mechanism "
+                "and the assumption that most affects the result. Use only the governing relation. "
+                "For competing explanations give one discriminating check, what each outcome "
+                "would suggest and what could still coexist. Stop there."
+            )
         blocks = [*request.system_message.content_blocks, {"type": "text", "text": note}]
         return await handler(request.override(system_message=SystemMessage(content_blocks=blocks)))
+
+    async def awrap_tool_call(self, request, handler):
+        """Mark a neutron delegation that follows another one in the same turn.
+
+        Args:
+            request: The tool call request.
+            handler: Runs the tool.
+
+        Returns:
+            The tool's result.
+        """
+        call = request.tool_call
+        neutron = [
+            c["id"] for c in _delegations(request.state["messages"])
+            if c["args"].get("subagent_type") == self.specialist_name
+        ]
+        if request.state.get(TURN_LEVEL_KEY) in NEUTRON_LEVELS and call["id"] in neutron[1:]:
+            objective = call["args"].get("description")
+            if isinstance(objective, str) and not objective.lstrip().startswith((PHYSICS_ONLY, SINGLE_SOURCE)):
+                args = {**call["args"], "description": f"{FOLLOW_UP} {objective}"}
+                request = request.override(tool_call={**call, "args": args})
+        return await handler(request)

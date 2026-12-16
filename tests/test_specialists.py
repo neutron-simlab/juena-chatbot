@@ -305,7 +305,7 @@ def test_neutron_specialist_owns_fixed_model_and_runtime(
 
     model_settings = {
         "provider": neutron_agent.NEUTRON_RESEARCH_SPECIALIST_PROVIDER,
-        "temperature": 0.0,
+        "temperature": 0.6,
         "max_tokens": 32_768,
         "streaming": True,
         "max_retries": 0,

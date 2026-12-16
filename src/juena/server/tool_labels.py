@@ -7,7 +7,16 @@ its name and first argument. See `juena_core.server.streaming.tool_labels`.
 
 from typing import Any
 
-from juena_core.server.streaming.tool_labels import ToolLabel, code, describe, quote, short
+from juena_core.server.streaming.tool_labels import (
+    DEFAULT_TOOL_LABELS,
+    ToolLabel,
+    code,
+    describe,
+    quote,
+    short,
+)
+
+from juena.agents.levels import PHYSICS_ONLY, SINGLE_SOURCE
 
 
 def _repo(args: dict[str, Any]) -> str:
@@ -29,7 +38,16 @@ def _report(args: dict[str, Any]) -> str:
     }.get(args.get("status"), "Report the findings")
 
 
+def _task(args: dict[str, Any]) -> str:
+    # A leading tag only sets how much web the specialist gets.
+    objective = str(args.get("description") or "").lstrip()
+    for tag in (PHYSICS_ONLY, SINGLE_SOURCE):
+        objective = objective.removeprefix(tag)
+    return DEFAULT_TOOL_LABELS["task"]({**args, "description": objective})
+
+
 JUENA_TOOL_LABELS: dict[str, ToolLabel] = {
+    "task": _task,
     "analyze_tiff": lambda args: f"Analyze detector TIFFs: {short(args.get('operation'))}",
     "search_code_semantic": lambda args: describe(
         f"Search the code of {_repo(args)}", quote(args.get("query")), sep=": "

@@ -126,7 +126,10 @@ def build_neutron_research_specialist(
     # Streaming and max_retries=0: see MODEL_MAX_RETRIES in juena_core.agents.specialist_runtime.
     model_settings = {
         "provider": NEUTRON_RESEARCH_SPECIALIST_PROVIDER,
-        "temperature": 0.0,
+        # At 0 this model sometimes writes one line over and over until
+        # max_tokens ends the turn, so the run has no report. DeepSeek
+        # recommends 1.0; 0.6 stops the loops too and varies less.
+        "temperature": 0.6,
         "max_tokens": 32_768,
         "streaming": True,
         "max_retries": 0,

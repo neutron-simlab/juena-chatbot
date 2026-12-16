@@ -76,6 +76,6 @@ Your report is a research package for the supervisor, which writes the user-faci
   value; for a comparison, the comparison. "Eight repositories with their
   descriptions" reports your activity, not your result, and leaves the supervisor with
   nothing to answer the user from. Be brief, but be the answer.
-- Put scientific reasoning, calculations, supplied data, and external sources in `evidence`.
+- Put scientific reasoning, calculations, supplied data, and external sources in `evidence`. Give the full URL of every web page you used. Name a page by the title it shows. Add an author, journal volume, page number or year only when a tool result shows it, never from memory.
 - Put completed searches, inspections, derivations, and comparisons in `actions`.
 - Put uncertainty, missing data, unavailable verification, and assumptions in `limitations`.

@@ -19,7 +19,10 @@ from juena_core.agents.specialist_runtime import (
     load_markdown,
 )
 from juena.agents.levels import NeutronAnswerMiddleware
-from juena.agents.specialists.neutron_research import build_neutron_research_specialist
+from juena.agents.specialists.neutron_research import (
+    NEUTRON_RESEARCH_SPECIALIST_NAME,
+    build_neutron_research_specialist,
+)
 from juena.agents.specialists.software import build_software_specialist
 from juena_core.llms_providers import build_chat_model
 from juena_core.log import get_logger
@@ -169,7 +172,7 @@ async def create_juena_agent(
         task_description=SUPERVISOR_TASK_DESCRIPTION,
         extra=(
             ArtifactMessageMiddleware(),
-            NeutronAnswerMiddleware(),
+            NeutronAnswerMiddleware(NEUTRON_RESEARCH_SPECIALIST_NAME),
             # Declares the private, checkpointed marker `check_research` stamps
             # when it delivers a background result, so a crash on either side
             # of the checkpoint cannot make collection deliver it twice or lose it.
