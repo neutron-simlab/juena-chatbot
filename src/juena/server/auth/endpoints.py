@@ -13,6 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from juena.core.config import global_config
+from juena.server import mail_alerts
 from juena_core.log import get_logger, security_event, set_log_user
 from juena.server.auth import (
     SESSION_COOKIE_NAME,
@@ -26,6 +27,7 @@ from juena.server.auth import (
 from juena_core.server.database.connection import get_db_session
 from juena_core.server.database.models import utc_now
 from juena.server.database.models import SamlLoginRequest
+from juena.server.auth.admin import is_admin
 from juena.server.auth.saml import (
     PERSISTENT_NAME_ID_FORMAT,
     SamlAuthenticationError,
@@ -61,12 +63,14 @@ def _record_sign_in(
     """Name the caller for the rest of the request and log the sign-in.
 
     Called only after the commit, so a sign-in that failed to save is never
-    reported as one. A first sign-in is also logged as ``user.created``.
+    reported as one. A first sign-in is also logged as ``user.created`` and
+    noted for an email to the administrator.
     """
 
     set_log_user(user.id)
     if created:
         security_event("user.created", user_id=user.id, email=user.email or "-")
+        mail_alerts.new_user(user)
     security_event(event, level=level, user_id=user.id, **fields)
 
 
@@ -311,8 +315,8 @@ async def current_user(response: Response, user: Principal = Depends(session_pri
         session: Database session.
 
     Returns:
-        The user's id, email, display name, key status per service, and
-        whether they can chat.
+        The user's id, email, display name, key status per service, whether
+        they can chat, and whether they are an administrator.
     """
     from juena.server.credentials import credential_status
 
@@ -324,6 +328,7 @@ async def current_user(response: Response, user: Principal = Depends(session_pri
         "display_name": user.display_name,
         "credentials": credentials,
         "chat_ready": credentials["blablador"]["available"],
+        "is_admin": await is_admin(session, user.id),
     }
 
 

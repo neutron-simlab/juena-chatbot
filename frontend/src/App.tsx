@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Menu as MenuIcon, PanelLeftOpen, SquarePen } from 'lucide-react';
+import { Admin } from './Admin';
 import { ApiError, deleteChat, getChats, getConfig, getUser, isSignedOut, reasonFor, renameChat, type Chat, type Config, type Keys, type Settings, type User } from './api';
 import { useApproval } from './Blablador';
 import { Chat as ChatView, prepareThread } from './Chat';
@@ -56,8 +57,11 @@ export function App() {
 /** The conversation named in the address, so a reload and the Back button find it again. */
 const fromAddress = () => new URLSearchParams(location.search).get('thread');
 const addressOf = (thread?: string) => thread ? `?thread=${encodeURIComponent(thread)}` : location.pathname;
-const PROFILE = '?page=profile';
-const pageInAddress = () => new URLSearchParams(location.search).get('page') === 'profile' ? 'profile' : 'chat';
+type Page = 'chat' | 'profile' | 'admin';
+const pageInAddress = (): Page => {
+  const page = new URLSearchParams(location.search).get('page');
+  return page === 'profile' || page === 'admin' ? page : 'chat';
+};
 
 function Home({ config, user, chats, onChange, onExpired }: {
   config: Config; user: User; chats: Chat[]; onChange: (news: { chats?: Chat[]; user?: User }) => void; onExpired: () => void;
@@ -75,7 +79,9 @@ function Home({ config, user, chats, onChange, onExpired }: {
   // Open from the start where there is room for it, as a drawer elsewhere.
   const [filesOpen, setFilesOpen] = useState(wide);
   useEffect(() => setFilesOpen(wide), [wide]);
-  const [page, setPage] = useState<'chat' | 'profile'>(pageInAddress);
+  const [chosenPage, setPage] = useState<Page>(pageInAddress);
+  // The API refuses everybody else too. This only saves them an empty page.
+  const page = chosenPage === 'admin' && !user.is_admin ? 'chat' : chosenPage;
   const [problem, setProblem] = useState('');
   const [settings, setSettings] = useState<Settings>({ model: config.default_model, level: config.default_level });
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -96,7 +102,7 @@ function Home({ config, user, chats, onChange, onExpired }: {
   const conversations = useConversations({
     settings, onExpired,
     onStarted: thread => {
-      // Not while the profile is open: its address stays until the user goes back.
+      // Not while another page is open: its address stays until the user goes back.
       if (thread === shown.current && pageInAddress() === 'chat') history.replaceState(null, '', addressOf(thread));
       void listChats().catch(() => {}); // the answer is more important than the list
     },
@@ -137,18 +143,22 @@ function Home({ config, user, chats, onChange, onExpired }: {
     if (fromAddress() || page !== 'chat') history.pushState(null, '', addressOf());
     show(thread);
   };
-  const openProfile = () => {
-    if (page !== 'profile') history.pushState(null, '', PROFILE);
-    setPage('profile');
+  const openPage = (name: Page) => {
+    if (page !== name) history.pushState(null, '', `?page=${name}`);
+    setPage(name);
     setMenuOpen(false);
   };
+  const openProfile = () => openPage('profile');
   /** Back to the conversation that was open before. A new one gets an address with its first question. */
   const backToChat = () => {
     history.pushState(null, '', current !== fresh || conversations.all[fresh]?.length ? addressOf(current) : addressOf());
     show(current);
   };
   useEffect(() => {
-    const go = () => pageInAddress() === 'profile' ? setPage('profile') : show(fromAddress() ?? fresh);
+    const go = () => {
+      const page = pageInAddress();
+      if (page === 'chat') show(fromAddress() ?? fresh); else setPage(page);
+    };
     addEventListener('popstate', go);
     return () => removeEventListener('popstate', go);
   }, [fresh]);
@@ -188,7 +198,7 @@ function Home({ config, user, chats, onChange, onExpired }: {
       requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
     }} />;
   const sidebar = (onClose?: () => void) => <Sidebar {...{ chats, problem, onClose, markOf }} current={page === 'chat' ? current : ''} onHide={() => hideMenu(true)}
-    name={user.display_name || user.email || 'Account'} onOpen={open} onNew={startNew} onProfile={openProfile}
+    name={user.display_name || user.email || 'Account'} onOpen={open} onNew={startNew} onProfile={openProfile} onAdmin={user.is_admin ? () => openPage('admin') : undefined}
     onRename={(id, title) => change(renameChat(id, title))}
     onDelete={async id => { if (await change(deleteChat(id)) && id === shown.current) startNew(); }} />;
 
@@ -205,6 +215,8 @@ function Home({ config, user, chats, onChange, onExpired }: {
       </header>}
       {page === 'profile'
         ? <Profile {...{ user, approval, onExpired }} onKeys={updateKeys} onBack={backToChat} />
+        : page === 'admin'
+        ? <Admin onExpired={onExpired} onBack={backToChat} />
         : turns || current === fresh
         ? <ChatView key={current} thread={current} turns={turns ?? []} draft={drafts[current] ?? EMPTY}
             {...{ conversations, config, user, settings, approval, onExpired }} onSettings={setSettings} onProfile={openProfile}

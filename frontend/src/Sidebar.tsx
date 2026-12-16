@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, LoaderCircle, LogOut, MessageCircleQuestion, PanelLeftClose, Pencil, Plus, Trash2, TriangleAlert, UserRound, X } from 'lucide-react';
+import { ChevronRight, LoaderCircle, LogOut, MessageCircleQuestion, PanelLeftClose, Pencil, Plus, Settings, Trash2, TriangleAlert, UserRound, X } from 'lucide-react';
 import type { Chat } from './api';
 import { remember, remembered } from './remember';
 import { Confirm, Menu } from './ui';
@@ -20,10 +20,12 @@ const MARKS: Record<Mark, { text: string; icon: ReactNode }> = {
 /** A folded group shows one mark for all its conversations. */
 const URGENT_FIRST: Mark[] = ['asks', 'failed', 'unread', 'running'];
 
-export function Sidebar({ chats, current, name, problem, markOf, onOpen, onNew, onRename, onDelete, onProfile, onClose, onHide }: {
+export function Sidebar({ chats, current, name, problem, markOf, onOpen, onNew, onRename, onDelete, onProfile, onAdmin, onClose, onHide }: {
   chats: Chat[]; current: string; name: string; problem: string; markOf: (id: string) => Mark | undefined;
   onOpen: (id: string) => void; onNew: () => void; onRename: (id: string, title: string) => void; onDelete: (id: string) => void;
   onProfile: () => void;
+  /** Given only to administrators. */
+  onAdmin?: () => void;
   /** Given in a drawer, which is closed. Beside the conversation the menu is hidden instead. */
   onClose?: () => void; onHide: () => void;
 }) {
@@ -84,6 +86,7 @@ export function Sidebar({ chats, current, name, problem, markOf, onOpen, onNew, 
     <form ref={signOut} action="/auth/logout" method="post" hidden />
     <Menu label="Account" className="account" align="start" items={[
       { label: 'My profile', icon: <UserRound aria-hidden />, onSelect: onProfile },
+      ...(onAdmin ? [{ label: 'Administration', icon: <Settings aria-hidden />, onSelect: onAdmin }] : []),
       { label: 'Sign out', icon: <LogOut aria-hidden />, onSelect: () => signOut.current!.submit() },
     ]}><span className="avatar" aria-hidden>{[...name][0]}</span><span className="account-name">{name}</span></Menu>
     {deleting && <Confirm title="Delete this conversation?" action="Delete conversation" onClose={() => setDeleting(null)}

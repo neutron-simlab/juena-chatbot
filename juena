@@ -574,7 +574,7 @@ cmd_test_integration() { ## Run the Postgres-backed tests against a fresh test d
     cmd_postgres_up
     ensure_test_database
     JUENA_TEST_DATABASE_URL="$TEST_DATABASE_URL" \
-        uv run --extra dev pytest tests/test_postgres_integration.py -q "$@"
+        uv run --extra dev pytest tests/test_postgres_integration.py tests/test_admin_email.py -q "$@"
 }
 
 cmd_page_test() { ## Run the React page's tests in a real browser; --serve only starts the test server
@@ -1137,20 +1137,44 @@ cmd_prod_security() { ## Sign-ins, refusals, new users and key changes (default 
     read_journal -7d -t "$(journal_tag juena-chatbot)" --grep ' - juena\.security - ' "$@"
 }
 
-cmd_prod_users() { ## List the newest accounts with their last sign-in (default 20)
-    local limit="${1:-20}" database owner
-    require_root users
-    case "$limit" in ''|*[!0-9]*|0*) die "usage: juena prod users [NUMBER]" ;; esac
+# Runs SQL in the production chat database. $1 names the calling command. The
+# SQL is used as given: a caller checks whatever it puts into it.
+production_chat_sql() {
+    local command="$1" database owner
+    shift
     configure_production_compose
     [ "$(production_setting POSTGRES_HOST postgres)" = postgres ] \
-        || die "prod users supports only the bundled postgres service"
+        || die "prod $command supports only the bundled postgres service"
     database="$(production_setting POSTGRES_DB juena)"
     owner="$(production_setting POSTGRES_USER juena)"
     _valid_pg_identifier "$database" && _valid_pg_identifier "$owner" \
-        || die "prod users requires plain PostgreSQL database and user identifiers"
-    "${COMPOSE_PROD[@]}" exec -T postgres psql -U "$owner" -d "$database" -v ON_ERROR_STOP=1 -c \
+        || die "prod $command requires plain PostgreSQL database and user identifiers"
+    "${COMPOSE_PROD[@]}" exec -T postgres psql -U "$owner" -d "$database" -v ON_ERROR_STOP=1 "$@"
+}
+
+cmd_prod_users() { ## List the newest accounts with their last sign-in (default 20)
+    local limit="${1:-20}"
+    require_root users
+    case "$limit" in ''|*[!0-9]*|0*) die "usage: juena prod users [NUMBER]" ;; esac
+    production_chat_sql users -c \
         "SELECT id, email, display_name, created_at, last_login_at, is_active
          FROM users ORDER BY created_at DESC LIMIT $limit"
+}
+
+cmd_prod_admin() { ## List who may open the administration page; 'add ID' or 'remove ID' changes it
+    local action="${1:-list}" id="${2:-}" change=()
+    local user_id='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+    require_root admin
+    if [ "$#" -eq 2 ] && [[ "$id" =~ $user_id ]]; then
+        case "$action" in
+            add)    change=(-c "INSERT INTO admins (user_id) VALUES ('$id') ON CONFLICT DO NOTHING") ;;
+            remove) change=(-c "DELETE FROM admins WHERE user_id = '$id'") ;;
+        esac
+    fi
+    [ "$#" -eq 0 ] || [ "${#change[@]}" -gt 0 ] \
+        || die "usage: sudo ./juena prod admin [add ID | remove ID]; 'prod users' lists the IDs"
+    production_chat_sql admin ${change[@]+"${change[@]}"} -c \
+        "SELECT users.id, email, display_name FROM admins JOIN users ON users.id = admins.user_id ORDER BY email"
 }
 
 cmd_prod_health() { ## Check public HTTPS API and UI health
