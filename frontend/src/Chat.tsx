@@ -34,6 +34,8 @@ export function Chat({ thread, turns, conversations, config, user, settings, dra
 }) {
   const [problem, setProblem] = useState('');
   const last = turns.at(-1);
+  // When the new page owns the home address, Streamlit is available under /classic/.
+  const previous = import.meta.env.BASE_URL === '/' ? '/classic/' : config.streamlit_url;
   const live = isLive(last);
   // The API knows a conversation once it has accepted its first question.
   const known = turns.some(turn => turn.runId || turn.state === 'completed');
@@ -84,7 +86,7 @@ export function Chat({ thread, turns, conversations, config, user, settings, dra
         : research.running > 0 && <p className="research"><LoaderCircle className="spin" aria-hidden />{research.running === 1 ? 'A background search is running.' : `${research.running} background searches are running.`}</p>}
       {refusal}
       {!user.chat_ready ? connect
-        : last!.needsApproval ? <p className="note">This older conversation waits for you to allow a command. Please do that in the <a href={`${config.streamlit_url}?thread=${thread}`}>previous version of JüNA</a>.</p>
+        : last!.needsApproval ? <p className="note">This older conversation waits for you to allow a command. Please do that in the <a href={`${previous}?thread=${encodeURIComponent(thread)}`}>previous version of JüNA</a>.</p>
         : (!last!.ask || live) && composer}
     </Thread>
   </Suspense>;

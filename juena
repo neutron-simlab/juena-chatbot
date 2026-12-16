@@ -634,6 +634,8 @@ configure_production_compose() {
     fi
     # docker-compose.tracing.yml's network; production's own, never development's.
     export JUENA_TRACING_NETWORK="$PROD_TRACING_NETWORK"
+    # Both gateways serve the React page at the home address, not at /next/.
+    export JUENA_PAGE_BASE=/
     COMPOSE_PROD+=(--env-file "$PROD_ENV_FILE")
     # Ask Compose to parse quoting and precedence without sourcing shell code.
     PROD_SETTINGS="$("${COMPOSE_PROD[@]}" config --environment)" \

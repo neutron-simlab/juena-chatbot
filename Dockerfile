@@ -7,7 +7,8 @@ WORKDIR /page
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+ARG JUENA_PAGE_BASE=/next/
+RUN npm run build -- --base "$JUENA_PAGE_BASE"
 
 FROM python:3.11-slim-bookworm AS build
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

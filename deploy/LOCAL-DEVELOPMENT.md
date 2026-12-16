@@ -120,7 +120,8 @@ Press **Ctrl+C** to stop watching logs; JüNA keeps running.
 
 A new page is being built next to the Streamlit one, in `frontend/`. Chatting,
 files and your profile work in both. `./juena up` builds the new page into the
-image and serves it at **<http://localhost:8080/next/>**.
+image and serves it at **<http://localhost:8080/next/>**. On a server the new
+page has the home address and Streamlit is at `/classic/`.
 
 To change the page and see each edit at once, run it outside Docker. This needs
 Node.js 24. The address below tells the API where your browser finds the page;
