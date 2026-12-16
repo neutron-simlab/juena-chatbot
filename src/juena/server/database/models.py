@@ -2,7 +2,7 @@
 
 `Base`, `utc_now`, `User`, `AuthSession` and `Chat` are juena-core's. Only this
 application's own tables live here: the SAML login handshake, personal
-credentials, and background research jobs.
+credentials, background research jobs, administrators and the mail settings.
 
 A model class nobody imports is never created by `create_all`. With no
 migration tool (no Alembic), the failure is a missing table at first write, not
@@ -20,9 +20,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     JSON,
     String,
     Text,
@@ -35,7 +37,49 @@ from juena_core.agents.findings import FindingsMap
 from juena_core.server.database.models import Base, utc_now
 from juena.research.constants import ACTIVE_STATUSES as ACTIVE_RESEARCH_STATUSES
 
-__all__ = ["SamlLoginRequest", "ResearchJob", "UserAPICredential"]
+__all__ = ["Admin", "MailSettings", "SamlLoginRequest", "ResearchJob", "UserAPICredential"]
+
+
+class Admin(Base):
+    """A user who may open the administration page.
+
+    Only ``juena prod admin`` writes here, so nobody can become an
+    administrator through the website.
+
+    Attributes:
+        user_id: The administrator.
+    """
+
+    __tablename__ = "admins"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class MailSettings(Base):
+    """How JüNA sends email. One row; without it no email is sent.
+
+    Attributes:
+        id: Always 1.
+        server: The mail server's host name.
+        port: The mail server's port.
+        sender: The address every email comes from.
+        alert_recipients: Who receives alerts: addresses separated by commas.
+        notify_new_users: Send an alert when someone signs in for the first time.
+        notify_problems: Send an alert when the server logs an error.
+        problems_sent_at: When the last problem alert was tried. Stored, so a
+            server that keeps restarting does not send one alert per restart.
+    """
+
+    __tablename__ = "mail_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    server: Mapped[str] = mapped_column(Text, nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    sender: Mapped[str] = mapped_column(Text, nullable=False)
+    alert_recipients: Mapped[str] = mapped_column(Text, nullable=False)
+    notify_new_users: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    notify_problems: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    problems_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class UserAPICredential(Base):

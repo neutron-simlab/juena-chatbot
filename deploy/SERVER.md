@@ -264,6 +264,37 @@ standalone mode JueNA's gateway stops too. Use `sudo ./juena prod up` to resume.
 A whole-VM shutdown also interrupts eLabFTW and every other service on that VM;
 coordinate that separately. Avoid `down --volumes` on retained data.
 
+## Administrators and email
+
+JüNA can email its administrator when someone signs in for the first time and
+when the server logs an error, and an administrator can send an announcement to
+all users. Nobody is an administrator until you name one on the server. The
+person signs in once, then:
+
+```bash
+sudo ./juena prod users            # find the person's id
+sudo ./juena prod admin add <id>
+sudo ./juena prod admin            # list the administrators
+sudo ./juena prod admin remove <id>
+```
+
+After reloading the page, an administrator finds **Administration** in the
+account menu at the bottom left. Enter the sender, which must end in
+`@fz-juelich.de`, and the address that receives alerts, then choose **Save and
+send a test email**. No email is sent before the settings are saved.
+
+- **Port 25, no login.** `mail.fz-juelich.de` accepts email from the FZJ network
+  without a user name on port 25. Port 587 refuses it without a login, which
+  JüNA does not support. The connection is always encrypted.
+- **"The mail server cannot be reached".** The server's firewall must allow
+  outgoing connections to port 25 of the mail server.
+- **Problem alerts** hold where the error happened, how often, and the request
+  id, but no text a user wrote; `sudo ./juena prod errors` has the details. At
+  most one is sent per hour, also when the app keeps restarting.
+- **What cannot be reported.** JüNA sends these emails itself, so there is none
+  when the server is off, the database is down, or the settings file is wrong.
+  If the database comes back, the errors from that time are sent then.
+
 ## Logs and access
 
 Every production container writes to the host's systemd journal under a fixed
@@ -296,6 +327,8 @@ Compose configuration is broken.
 | `login.failed reason ip` | IFFLogin's answer is refused: `invalid_response`, `wrong_browser` (started in another browser) or `unknown_or_replayed` |
 | `logout.local user_id`, `logout.idp revoked` | a user signs out, or IFFLogin ends sessions |
 | `credential.saved`, `credential.deleted` `user_id service` | a personal key changes |
+| `admin.mail_saved user_id`, `admin.announcement_sent user_id sent failed` | an administrator changes the mail settings or emails all users |
+| `mail.failed subject` | an alert could not be sent; shown by `prod errors` |
 | `session.refused_inactive user_id` | a deactivated account's session is still used |
 | `login.dev_bypass user_id` | the development sign-in is used; never expected here |
 | `model.call_failed operation error_class status` | a provider failure the user saw as a message |

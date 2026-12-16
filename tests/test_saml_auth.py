@@ -240,7 +240,7 @@ async def sign_in(monkeypatch):
     first_sign_in = {"created": False}
 
     async def fake_upsert(*args, **kwargs):  # noqa: ANN002, ANN003
-        return SimpleNamespace(id="user-1", email="ada@example.org"), first_sign_in["created"]
+        return SimpleNamespace(id="user-1", email="ada@example.org", display_name="Ada"), first_sign_in["created"]
 
     async def fake_session(*args, **kwargs):  # noqa: ANN002, ANN003
         return "opaque-token"
