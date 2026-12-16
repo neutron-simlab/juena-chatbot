@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderOpen, Menu as MenuIcon, SquarePen } from 'lucide-react';
+import { FolderOpen, Menu as MenuIcon, PanelLeftOpen, SquarePen } from 'lucide-react';
 import { ApiError, deleteChat, getChats, getConfig, getUser, isSignedOut, reasonFor, renameChat, type Chat, type Config, type Keys, type Settings, type User } from './api';
 import { useApproval } from './Blablador';
 import { Chat as ChatView, prepareThread } from './Chat';
@@ -8,6 +8,7 @@ import { isLive } from './conversation';
 import { Files } from './Files';
 import { askAbout } from './mention';
 import { Profile } from './Profile';
+import { remember, remembered } from './remember';
 import { Front, SignIn } from './SignIn';
 import { nameOf, Sidebar, type Mark } from './Sidebar';
 import { Drawer, useNarrow, useWide } from './ui';
@@ -63,6 +64,14 @@ function Home({ config, user, chats, onChange, onExpired }: {
 }) {
   const narrow = useNarrow(), wide = useWide();
   const [menuOpen, setMenuOpen] = useState(false);
+  // On a wide screen the menu stays beside the conversation until the user hides it.
+  const [menuHidden, setMenuHidden] = useState(() => remembered('menu-hidden') === 'yes');
+  const hideMenu = (hide: boolean) => {
+    setMenuHidden(hide);
+    remember('menu-hidden', hide ? 'yes' : 'no');
+    // The button that was pressed is gone. The focus goes to the one that reverses it.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[aria-label="${hide ? 'Show' : 'Hide'} menu"]`)?.focus());
+  };
   // Open from the start where there is room for it, as a drawer elsewhere.
   const [filesOpen, setFilesOpen] = useState(wide);
   useEffect(() => setFilesOpen(wide), [wide]);
@@ -178,20 +187,21 @@ function Home({ config, user, chats, onChange, onExpired }: {
       if (!wide) onClose();
       requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
     }} />;
-  const sidebar = (onClose?: () => void) => <Sidebar {...{ chats, problem, onClose, markOf }} current={page === 'chat' ? current : ''}
+  const sidebar = (onClose?: () => void) => <Sidebar {...{ chats, problem, onClose, markOf }} current={page === 'chat' ? current : ''} onHide={() => hideMenu(true)}
     name={user.display_name || user.email || 'Account'} onOpen={open} onNew={startNew} onProfile={openProfile}
     onRename={(id, title) => change(renameChat(id, title))}
     onDelete={async id => { if (await change(deleteChat(id)) && id === shown.current) startNew(); }} />;
 
   return <div className="app">
-    {!narrow && <aside aria-label="Menu">{sidebar()}</aside>}
+    {!narrow && !menuHidden && <aside aria-label="Menu">{sidebar()}</aside>}
     <main>
-      {(narrow || chat) && <header className="bar">
+      {(narrow || menuHidden || chat) && <header className="bar">
         {narrow && <button type="button" className="icon-button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><MenuIcon aria-hidden /></button>}
+        {!narrow && menuHidden && <button type="button" className="icon-button" aria-label="Show menu" onClick={() => hideMenu(false)}><PanelLeftOpen aria-hidden /></button>}
         {chat && <h1>{nameOf(chat)}</h1>}<span className="spacer" />
         {chat && <button type="button" className="button small" aria-expanded={filesOpen} aria-controls={filesOpen ? 'files' : undefined}
           onClick={() => setFilesOpen(!filesOpen)}><FolderOpen aria-hidden />Files</button>}
-        {narrow && <button type="button" className="icon-button" aria-label="New chat" onClick={startNew}><SquarePen aria-hidden /></button>}
+        {(narrow || menuHidden) && <button type="button" className="icon-button" aria-label="New chat" onClick={startNew}><SquarePen aria-hidden /></button>}
       </header>}
       {page === 'profile'
         ? <Profile {...{ user, approval, onExpired }} onKeys={updateKeys} onBack={backToChat} />

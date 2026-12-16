@@ -20,10 +20,11 @@ test('an answer pauses for a question and continues in the same turn', () => {
   const turns = play([paused], { type: 'answer', text: 'FAIR', at: 0 }, ...question.resumed);
   expect(turns).toHaveLength(1);
   expect(turns[0]).toMatchObject({ state: 'completed', ask: undefined, error: undefined, writing: '' });
+  expect(turns[0].answered).toEqual([{ question: 'Which fixture scope?', answer: 'FAIR' }]);
   expect(answerOf(turns[0])).toBe('Fixture answer: Use only the NeXus evidence');
   expect(turns[0].guidance).toHaveLength(1); // the resumed run reports none, the earlier one stays
   expect(steps(turns[0])).toEqual([
-    'done: search(1)', 'done: Question for you: “Which fixture scope?”', 'note: You answered: FAIR',
+    'done: search(1)', 'done: Question for you: “Which fixture scope?”',
   ]);
 });
 
@@ -31,7 +32,7 @@ test('after a reload, answering a question adds no step named after a tool', () 
   const paused = play([], ask('Please ask about fixture scope'), ...question.events).at(-1)!;
   const reloaded = { ...paused, steps: [] }; // steps are not stored
   const turn = play([reloaded], { type: 'answer', text: 'FAIR', at: 0 }, ...question.resumed)[0];
-  expect(steps(turn)).toEqual(['note: You answered: FAIR']);
+  expect(steps(turn)).toEqual([]);
 });
 
 test('the answer appears word by word', () => {
@@ -77,10 +78,17 @@ test('a plot is shown once, live and after a reload', () => {
 });
 
 test('a file written again replaces its earlier version', () => {
-  const file = (artifact_id: string, workspace_path: string | null): StreamEvent =>
-    ({ type: 'artifact', artifact_id, workspace_path, filename: 'fit.csv', kind: 'file' } satisfies { type: 'artifact' } & Artifact);
-  const turn = play([], ask('…'), file('1', '/a'), file('2', null), file('3', '/a'), file('4', null))[0];
-  expect(turn.artifacts.map(item => item.artifact_id)).toEqual(['2', '3', '4']);
+  // As the sandbox names them: a corrected file gets a new path and keeps its own name.
+  const files = ([
+    ['1', 'analysis.py', '/workspace/outputs/analysis.py'], ['2', 'result.csv', '/workspace/outputs/result.csv'],
+    ['3', 'analysis.py', '/workspace/outputs/analysis-7113d94653be.py'], ['4', 'analysis.py', null],
+    ['5', 'analysis.py', '/workspace/outputs/analysis-a527b18daac5.py'], ['6', 'analysis.py', '/workspace/outputs/second/analysis.py'],
+  ] as const).map(([artifact_id, filename, workspace_path]): Artifact => ({ artifact_id, filename, workspace_path, kind: 'file' }));
+  const newest = ['2', '4', '5', '6'];
+  const live = play([], ask('…'), ...files.map((file): StreamEvent => ({ type: 'artifact', ...file })))[0];
+  expect(live.artifacts.map(item => item.artifact_id)).toEqual(newest);
+  const [loaded] = turnsFrom([{ type: 'ai', content: 'Done.', custom_data: { artifacts: files } }] as Message[]);
+  expect(loaded.artifacts.map(item => item.artifact_id)).toEqual(newest);
 });
 
 test('a stored conversation looks like the live one', () => {
@@ -88,6 +96,7 @@ test('a stored conversation looks like the live one', () => {
     question: 'Please ask about fixture scope', state: 'completed',
     texts: [{ text: 'Fixture answer: Use only the NeXus evidence' }],
     guidance: [{ text: 'Use only the NeXus evidence', status: 'applied' }],
+    answered: [{ question: 'Which fixture scope?', answer: 'FAIR' }],
   }]);
 });
 

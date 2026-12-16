@@ -11,7 +11,7 @@ user inputs are under `/inputs`. If a scratch script already exists, revise it w
 
 ## Contents
 
-- Start a headless analysis
+- Start an analysis
 - Inspect an input before fitting
 - Fit and persist one static dataset
 - Plot with GracePlot
@@ -19,9 +19,10 @@ user inputs are under `/inputs`. If a scratch script already exists, revise it w
 - Fit resolution-smeared SAS data
 - Finish safely
 
-## Start a headless analysis
+## Start an analysis
 
 ```python
+import os
 from pathlib import Path
 
 import matplotlib
@@ -30,15 +31,17 @@ from matplotlib.figure import Figure
 import numpy as np
 import jscatter as js
 
-js.headless(True)
+if not os.environ.get("DISPLAY"):  # no screen, so Grace writes files instead of opening a window
+    js.headless(True)
 OUTPUT = Path("/workspace/outputs")
 OUTPUT.mkdir(parents=True, exist_ok=True)
 print("JScatter", js.__version__)
 ```
 
-Keep `js.headless(True)` immediately after import and before every fitting or plotting
-operation. A fit may start xmgrace progress rendering even if no `GracePlot` is created
-explicitly.
+Keep the `DISPLAY` check immediately after import and before every fitting or plotting
+operation, and never replace it with a fixed `js.headless(True)` or `headless=True`. The
+sandbox has no screen; on the user's computer the same script opens a Grace window. A fit
+may start xmgrace progress rendering even if no `GracePlot` is created explicitly.
 
 If the printed version is not `1.9.0.1`, inspect `help(...)` or matching source before
 using the remaining snippets.
@@ -99,11 +102,11 @@ finite justified upper bound.
 
 ## Plot with GracePlot
 
-Use GracePlot for JScatter-native plots. Headless mode delegates to the preinstalled
-`gracebat` executable, so no display server is needed:
+Use GracePlot for JScatter-native plots. After the `DISPLAY` check above, the sandbox uses
+the preinstalled `gracebat` executable, so no display server is needed:
 
 ```python
-plot = js.GracePlot(width=3.4, height=2.4, headless=True)
+plot = js.GracePlot(width=3.4, height=2.4)
 plot.plot(data, symbol=[1, 0.7, 1], line=[0, 1, 1], legend="measurement")
 plot.plot(fit, symbol=0, line=[1, 1, 2], legend="fit")
 plot.xaxis(label=r"q / nm\S-1\N", scale="log")
@@ -114,7 +117,8 @@ plot.save(str(OUTPUT / "sphere-fit-grace.png"), size=(3.4, 2.4), dpi=300)
 plot.exit()
 ```
 
-Save `.agr` when later interactive editing or rescaling is valuable. Always call
+Save both files: the chat shows the PNG, and the user can download the `.agr` to edit or
+rescale the plot in Grace. Always call
 `plot.exit()` after the final save so queued Grace commands are flushed and the child
 process terminates.
 

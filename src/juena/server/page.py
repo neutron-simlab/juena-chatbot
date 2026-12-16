@@ -45,7 +45,7 @@ async def ui_config() -> dict:
     It answers before sign-in, so nothing private may be added here.
 
     Returns:
-        How to sign in, the address of the Streamlit page, the models and
+        How and at which address to sign in, the address of the Streamlit page, the models and
         thinking levels with their defaults, the suggestions for an empty chat,
         the upload limits, and whether code runs in a sandbox.
     """
@@ -53,6 +53,7 @@ async def ui_config() -> dict:
     default_model = get_default_model("blablador")
     return {
         "development_sign_in": global_config.AUTH_DEV_BYPASS,
+        "public_url": global_config.JUENA_PUBLIC_URL.rstrip("/"),
         "streamlit_url": global_config.UI_PUBLIC_URL,
         "models": [{"id": model, "name": format_model_name("blablador", model)} for model in models],
         "default_model": default_model if default_model in models else models[0],

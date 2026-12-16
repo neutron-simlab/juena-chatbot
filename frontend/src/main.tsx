@@ -2,7 +2,10 @@ import '@fontsource/jost/latin-400.css';
 import '@fontsource/jost/latin-500.css';
 import '@fontsource/jost/latin-600.css';
 import '@fontsource/jost/latin-ext-400.css';
-// Jost has no Greek letters; μ, α and λ come from this one.
+import '@fontsource/ibm-plex-sans/latin-400.css';
+import '@fontsource/ibm-plex-sans/latin-400-italic.css';
+import '@fontsource/ibm-plex-sans/latin-600.css';
+import '@fontsource/ibm-plex-sans/latin-ext-400.css';
 import '@fontsource/ibm-plex-sans/greek-400.css';
 import './style.css';
 import { StrictMode } from 'react';

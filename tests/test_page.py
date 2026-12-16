@@ -33,6 +33,7 @@ async def test_the_page_gets_the_settings_streamlit_uses_without_a_sign_in() -> 
     assert response.status_code == 200
     config = response.json()
     assert config["development_sign_in"] is global_config.AUTH_DEV_BYPASS
+    assert config["public_url"] == global_config.JUENA_PUBLIC_URL.rstrip("/")
     assert config["streamlit_url"] == global_config.UI_PUBLIC_URL
     assert {level["id"]: level["name"] for level in config["levels"]} == composer.THINKING_LEVELS
     assert config["default_level"] == composer.DEFAULT_LEVEL

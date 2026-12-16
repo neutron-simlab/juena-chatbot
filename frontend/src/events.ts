@@ -28,6 +28,7 @@ export type Message = {
   custom_data: {
     attachments?: { name: string }[];
     steering?: { instruction_id: string; status: Guidance['status'] };
+    answered_question?: { question: string };
     run_status?: string;
     artifacts?: Artifact[];
   };

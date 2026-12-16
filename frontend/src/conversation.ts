@@ -28,6 +28,8 @@ export type Turn = {
   writing: string;
   artifacts: Artifact[];
   guidance: Guidance[];
+  /** Questions JüNA asked in between, and what the user said. */
+  answered: { question: string; answer: string }[];
   /** JüNA waits for this answer. */
   ask?: Question;
   /** An old conversation waits for a command approval, which only the Streamlit page offers. */
@@ -53,7 +55,7 @@ export const answerOf = (turn: Turn) => [...turn.texts.map(piece => piece.text),
 
 const newTurn = (question: string, files: Turn['files'], state: RunState, at = 0): Turn => ({
   id: crypto.randomUUID(), question, files, state, busy: true, label: 'Thinking…', steps: [],
-  startedAt: at, seconds: 0, texts: [], writing: '', artifacts: [], guidance: [],
+  startedAt: at, seconds: 0, texts: [], writing: '', artifacts: [], guidance: [], answered: [],
 });
 
 export function conversation(turns: Turn[], action: Action): Turn[] {
@@ -74,7 +76,7 @@ function change(turn: Turn, action: Exclude<Action, { type: 'load' | 'send' | 'w
       return {
         ...turn, ask: undefined, error: undefined, runId: undefined, state: 'preparing', busy: true, label: 'Continuing…',
         startedAt: action.at - turn.seconds * 1000, // the time JüNA waited for the user does not count
-        steps: [...turn.steps, { label: `You answered: ${action.text}`, state: 'note', nested: false }],
+        answered: turn.ask ? [...turn.answered, { question: turn.ask.question, answer: action.text }] : turn.answered,
       };
     case 'stopped':
       return { ...turn, state: 'cancelled' };
@@ -136,19 +138,22 @@ function addMessage(turn: Turn, message: Message): Turn {
   };
 }
 
+/** The folder and own name of a file. The sandbox saves a corrected file under a new path, `analysis-7113d9.py`, and keeps its name. */
+const place = ({ workspace_path: path, filename, category }: Artifact) =>
+  path && category !== 'record' && path.slice(0, path.lastIndexOf('/') + 1) + filename;
+
 /** A file written again replaces its earlier version instead of showing twice. */
 function addArtifacts(held: Artifact[], added: Artifact[]) {
-  const replaced = (old: Artifact) => added.some(item =>
-    item.artifact_id === old.artifact_id || (!!item.workspace_path && item.category !== 'record' && item.workspace_path === old.workspace_path));
-  return [...held.filter(old => !replaced(old)), ...added];
+  return added.reduce((files, item) =>
+    [...files.filter(old => old.artifact_id !== item.artifact_id && (!place(item) || place(old) !== place(item))), item], held);
 }
 
 /** Rebuilds a conversation from the messages the API has stored. The steps are not stored. */
 export function turnsFrom(messages: Message[]): Turn[] {
   const turns: Turn[] = [];
   for (const message of messages) {
-    const { attachments = [], steering, run_status } = message.custom_data;
-    if (message.type === 'human' && !steering) {
+    const { attachments = [], steering, answered_question, run_status } = message.custom_data;
+    if (message.type === 'human' && !steering && !answered_question) {
       turns.push({ ...newTurn(message.content, attachments, 'completed'), busy: false });
       continue;
     }
@@ -156,6 +161,8 @@ export function turnsFrom(messages: Message[]): Turn[] {
     let turn = turns.pop() ?? { ...newTurn('', [], 'completed'), busy: false };
     if (steering) {
       turn = { ...turn, guidance: [...turn.guidance, { id: steering.instruction_id, text: message.content, status: steering.status }] };
+    } else if (answered_question) {
+      turn = { ...turn, answered: [...turn.answered, { question: answered_question.question, answer: message.content }] };
     } else if (message.id?.startsWith('stopped:')) { // the API's own closing line, not part of the answer
       turn = run_status === 'failed' ? { ...turn, state: 'failed', error: message.content } : { ...turn, state: 'cancelled' };
     } else {

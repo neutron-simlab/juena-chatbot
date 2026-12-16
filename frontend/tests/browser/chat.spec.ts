@@ -44,6 +44,60 @@ test('conversations answer at the same time and keep their own text', async ({ p
   await expect(box(page)).toHaveValue('not sent yet');
 });
 
+test('a group of conversations folds, and the browser remembers it', async ({ page }) => {
+  type Listed = { thread_id: string };
+  const others = (await (await page.request.get('/chats?limit=100')).json() as Listed[]).map(chat => chat.thread_id);
+  await ask(page, 'a question from January');
+  await ready(page);
+  const old = new URL(page.url()).searchParams.get('thread')!;
+  // The real list without the conversations of other tests, and with this one moved to an earlier day.
+  await page.route('**/chats?*', async route => {
+    const response = await route.fetch();
+    const chats = (await response.json() as Listed[]).filter(chat => !others.includes(chat.thread_id));
+    await route.fulfill({ response, json: chats.map(chat => chat.thread_id === old ? { ...chat, updated_at: '2026-01-05T10:00:00Z' } : chat) });
+  });
+  const sidebar = page.getByRole('navigation', { name: 'Conversations' });
+  const earlier = sidebar.getByText('Earlier (1)'), today = sidebar.getByText(/^Today/), chat = sidebar.getByRole('button', { name: `Chat ${old.slice(0, 8)}`, exact: true });
+
+  await page.goto('');
+  await expect(chat).toBeVisible(); // nothing from today yet, so the list would look empty
+  await send(page, 'a question from today');
+  await ready(page);
+  await page.reload();
+  await expect(earlier).toBeVisible();
+  await expect(chat).toBeHidden();
+  await checkAccessibility(page);
+  // The browser tells the page about a fold a moment later.
+  const kept = () => expect.poll(() => page.evaluate(() => localStorage.getItem('chats-Earlier')));
+  await earlier.click();
+  await expect(chat).toBeVisible();
+  await checkAccessibility(page);
+  await kept().toBe('open');
+  await page.reload();
+  await expect(chat).toBeVisible();
+  await earlier.press('Enter');
+  await expect(chat).toBeHidden();
+  await kept().toBe('folded');
+  await page.reload();
+  await expect(earlier).toBeVisible();
+  await expect(chat).toBeHidden();
+
+  // A folded group still says what happens in it.
+  await today.click();
+  await page.getByRole('button', { name: 'New chat' }).click();
+  await send(page, '[wait 3] a long search');
+  await expect(today).toContainText('JüNA is working');
+  await page.getByRole('button', { name: 'New chat' }).click();
+  await expect(today).toContainText('New answer', { timeout: 10_000 });
+
+  // The conversation in the address is never out of sight, and that is not taken for a choice.
+  await page.goto(`?thread=${old}`);
+  await expect(chat).toBeVisible();
+  await page.goto('');
+  await expect(earlier).toBeVisible();
+  await expect(chat).toBeHidden();
+});
+
 test('a fifth answer has to wait, and Stop still works', async ({ page }) => {
   await page.goto('');
   for (const number of [1, 2, 3, 4]) {
@@ -71,6 +125,15 @@ test('a question is answered with one click', async ({ page }) => {
   await page.getByRole('button', { name: 'Cylinder' }).click();
   await expect(answers(page)).toContainText('Cylinder');
   await expect(box(page)).toBeVisible();
+  // Question and answer stay in the conversation, also after a reload.
+  for (const _ of ['live', 'stored']) {
+    const answered = page.locator('.answered');
+    await expect(answered).toHaveCount(1);
+    await expect(answered).toContainText('of a sphere or of a cylinder?');
+    await expect(answered.locator('.asked')).toContainText('Cylinder');
+    await checkAccessibility(page);
+    await page.reload();
+  }
 });
 
 test('Stop ends the answer, and the next question works', async ({ page }) => {

@@ -11,8 +11,9 @@ export function Front({ title, children }: { title: string; children: ReactNode 
 }
 
 export function SignIn({ config, expired }: { config: Config; expired: boolean }) {
-  const route = config.development_sign_in ? '/auth/dev-login' : '/auth/login';
-  const back = encodeURIComponent(location.origin + import.meta.env.BASE_URL);
+  // The page may have been opened under another name of the same server.
+  const route = config.public_url + (config.development_sign_in ? '/auth/dev-login' : '/auth/login');
+  const back = encodeURIComponent(config.public_url + import.meta.env.BASE_URL);
   return <Front title="JüNA">
     <p>Ask about neutron science, search the code your group uses, and run analysis on your own data.</p>
     {expired && <p role="status"><strong>Your session has ended. Please sign in again.</strong></p>}

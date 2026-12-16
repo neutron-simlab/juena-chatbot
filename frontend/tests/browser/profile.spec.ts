@@ -50,6 +50,16 @@ test('a declined approval says so, and can be started again', async ({ page }) =
 });
 });
 
+test.describe('signed out', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+  test('signing in from another address of this server leads to the official one', async ({ page, baseURL }) => {
+    await page.goto(baseURL!.replace('localhost', '127.0.0.1'));
+    await page.getByRole('link', { name: 'Sign in' }).click();
+    await expect(page.getByRole('heading', { name: 'What are you working on?' })).toBeVisible();
+    expect(page.url()).toBe(baseURL);
+  });
+});
+
 test('the profile opens from the account menu, and Back returns to the chat', async ({ page }) => {
   await page.goto('');
   await page.getByRole('button', { name: 'Local Developer' }).click();
@@ -87,6 +97,22 @@ test('a key is checked before it is saved, and removing it asks first', async ({
   await page.getByRole('dialog').getByRole('button', { name: 'Remove key' }).click();
   await expect(tavily.getByText('Not connected')).toBeVisible();
   await checkAccessibility(page);
+});
+
+test('the menu can be hidden, and stays hidden after a reload', async ({ page }) => {
+  await page.goto('');
+  const menu = page.getByRole('complementary', { name: 'Menu' });
+  await page.getByRole('button', { name: 'Hide menu' }).press('Enter');
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Show menu' })).toBeFocused();
+  await page.reload();
+  await expect(box(page)).toBeVisible();
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole('button', { name: 'New chat' })).toBeVisible();
+  await checkAccessibility(page);
+  await page.getByRole('button', { name: 'Show menu' }).press('Enter');
+  await expect(menu).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Hide menu' })).toBeFocused();
 });
 
 test('light or dark stays chosen after a reload', async ({ page }) => {

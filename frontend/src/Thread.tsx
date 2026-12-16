@@ -98,6 +98,14 @@ function TurnView({ turn, onAnswer, onRetry, onReuse }: { turn: Turn } & Actions
       <p><strong>{GUIDANCE[item.status]}</strong> {item.text}</p>
       {item.status === 'not_applied' && <button type="button" className="button small" onClick={() => onReuse(item.text)}>Use as next message</button>}
     </div>)}
+    {turn.answered.map((item, index) => <div key={index} className="answered">
+      <h2 className="hidden">JüNA asked</h2>
+      <p><MessageCircleQuestion aria-hidden /><span><WithFormulas text={item.question} /></span></p>
+      <div className="asked">
+        <h2 className="hidden">You answered</h2>
+        <p><WithFormulas text={item.answer} /></p>
+      </div>
+    </div>)}
     {answer && <div className="answer">
       <h2 className="hidden">JüNA answered</h2>
       <RichText text={answer} stillWriting={isLive(turn)} />

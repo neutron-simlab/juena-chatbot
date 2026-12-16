@@ -21,12 +21,20 @@
   --bad-tint: light-dark(#fdecea, #43211f);
 
   --sans: Jost, 'IBM Plex Sans', system-ui, sans-serif;
+  /* For what JüNA and the user write. Jost draws x̄ with the bar beside the x, and I like l. */
+  --text: 'Math signs', 'IBM Plex Sans', 'Noto Sans Math', system-ui, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
   --small: 0.9375rem;
   --target: 2rem;
-  --column: 54rem;
+  --column: 48rem;
 }
 @media (pointer: coarse) { :root { --target: 2.75rem; } }
+
+/* Signs such as ∑, ≤ and ⁻¹ look the same on every computer. The browser loads this file when one appears.
+   The second name is for a letter with a sign of its own, such as p⃗: both have to come from one font. */
+@font-face { font-family: 'Math signs'; font-display: swap; src: url('@fontsource/noto-sans-math/files/noto-sans-math-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+B2-B3, U+B9, U+2070-209F, U+2190-22FF, U+27C0-27FF, U+2980-2AFF, U+1D400-1D7FF; }
+@font-face { font-family: 'Noto Sans Math'; font-display: swap; src: url('@fontsource/noto-sans-math/files/noto-sans-math-latin-400-normal.woff2') format('woff2'); }
 
 /* ---------- Base ---------- */
 *, ::before, ::after { box-sizing: border-box; }
@@ -37,6 +45,7 @@ p, li { text-wrap: pretty; }
 ul, ol { list-style: none; }
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+:is(.answer, .asked, .answered, .question, .guidance, .composer textarea) { font-family: var(--text); .button { font-family: var(--sans); } }
 :disabled, [aria-disabled='true'] { cursor: not-allowed; opacity: 0.55; }
 :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 a { color: var(--brand); }
@@ -105,8 +114,9 @@ main { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; backg
   .brand { display: flex; align-items: center; gap: 0.625rem; padding: 0.125rem 0.25rem; font-size: 1.0625rem; }
   nav { flex: 1; overflow-y: auto; margin-inline: -0.25rem; padding-inline: 0.25rem; }
   nav > .note { padding-inline: 0.5rem; }
-  nav section + section { margin-block-start: 1rem; }
-  nav h2 { padding: 0.25rem 0.5rem; color: var(--quiet); font-size: var(--small); font-weight: 500; }
+  nav details + details { margin-block-start: 0.5rem; }
+  summary { display: flex; align-items: center; gap: 0.375rem; min-block-size: var(--target); padding: 0.25rem 0.5rem; border-radius: 0.5rem; color: var(--quiet); font-size: var(--small); font-weight: 500; cursor: pointer; list-style: none; &::-webkit-details-marker { display: none; } .mark { margin-inline-start: auto; } }
+  .chevron { inline-size: 1rem; block-size: 1rem; transition: rotate 0.15s; } [open] > summary .chevron { rotate: 90deg; }
   li { display: flex; align-items: center; border-radius: 0.5rem; }
   li:has([aria-current]) { background: var(--tint); font-weight: 500; }
   li form { display: flex; inline-size: 100%; }
@@ -121,7 +131,7 @@ main { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; backg
   .avatar { display: grid; place-items: center; inline-size: 1.75rem; block-size: 1.75rem; border-radius: 50%; background: var(--brand); color: var(--on-brand); font-size: var(--small); font-weight: 600; }
 }
 @media (hover: none) { .sidebar li > .icon-button { opacity: 1; } }
-@media (hover: hover) { .sidebar li:hover, .sidebar .account:hover { background: var(--tint); } }
+@media (hover: hover) { .sidebar :is(li, summary, .account):hover { background: var(--tint); } }
 
 /* ---------- Menus, dialogs, drawers ---------- */
 .menu { margin: 0.25rem 0; padding: 0.25rem; min-inline-size: 11rem; border: 1px solid var(--line); border-radius: 0.625rem; background: var(--raised); color: var(--ink); box-shadow: 0 8px 24px #0f172a26; inset: auto;
@@ -173,7 +183,8 @@ dialog::backdrop { background: #0b1220; opacity: 0.5; overflow: hidden; overscro
 .turn:nth-last-of-type(n + 4) { content-visibility: auto; contain-intrinsic-size: auto none auto 40rem; }
 .thread-end { block-size: 1px; }
 .asked { justify-self: end; max-inline-size: min(42rem, 92%); display: grid; gap: 0.5rem; padding: 0.625rem 0.875rem; border-radius: 0.875rem 0.875rem 0.25rem; background: var(--tint); }
-.asked p { white-space: pre-wrap; }
+:is(.asked, .answered, .question) p { white-space: pre-wrap; }
+.answered { display: grid; gap: 0.75rem; > p { display: flex; gap: 0.5rem; svg { color: var(--yours-edge); margin-block-start: 0.1875rem; } } }
 .activity { font-size: 1rem; color: var(--quiet);
   summary { display: inline-flex; align-items: center; gap: 0.5rem; min-block-size: var(--target); cursor: pointer; border-radius: 0.375rem; list-style: none; max-inline-size: 100%; &::-webkit-details-marker { display: none; } }
   .activity-label { color: var(--ink); min-inline-size: 0; }
@@ -193,8 +204,8 @@ dialog::backdrop { background: #0b1220; opacity: 0.5; overflow: hidden; overscro
   > .copy { position: absolute; inset: 0.5rem 0.5rem auto auto; }
   pre { margin: 0; padding: 0.875rem 1rem; overflow-x: auto; line-height: 1.6; } }
 /* Formulas bring their own measured fonts; the size matches their letters to the text around them. */
-:is(.answer, .asked, .question) .katex { font-size: 1.08em; font-size-adjust: none; }
-.answer, .asked, .question { counter-reset: katexEqnNo mmlEqnNo; }
+:is(.answer, .asked, .answered, .question) .katex { font-size: 1.08em; font-size-adjust: none; }
+.answer, .asked, .answered, .question { counter-reset: katexEqnNo mmlEqnNo; }
 /* Wide formulas and tables scroll by themselves. A shaded edge shows that more follows: the first two
    layers move with the content and cover the shade at the start and the end. */
 .formula, .table { --cover: var(--page) 1rem, transparent; --shade: #64748b59, transparent;
@@ -252,7 +263,8 @@ figure { justify-self: start; max-inline-size: 100%; border: 1px solid var(--lin
 .composer { position: relative; container: composer / inline-size; padding: 0.5rem; border: 1px solid var(--edge); border-radius: 1.75rem; background: var(--raised); text-align: start;
   &:focus-within { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); } &[data-over] { background: var(--tint); border-style: dashed; }
   .chips { padding: 0.25rem 0.5rem 0.5rem; }
-  textarea { field-sizing: content; flex: 1; min-inline-size: 0; min-block-size: 1.5rem; max-block-size: 12rem; margin-block: auto; padding: 0 0.25rem; border: 0; outline: 0; background: none; resize: none; font-size: 1.125rem; line-height: 1.5; /* Jost needs 1.45; with less, a scroll bar shows */ }
+  textarea { field-sizing: content; flex: 1; min-inline-size: 0; min-block-size: 1.5rem; max-block-size: 12rem; margin-block: auto; padding: 0 0.25rem; border: 0; outline: 0; background: none; resize: none; font-size: 1.125rem; line-height: 1.5;
+    overflow-x: hidden; /* Safari takes the text for wider than the box when the page is zoomed */ }
   ::placeholder { color: var(--quiet); opacity: 1; } }
 .composer-line { display: flex; align-items: end; gap: 0.5rem; }
 .round { flex: none; inline-size: max(2.25rem, var(--target)); min-block-size: max(2.25rem, var(--target)); border-radius: 50%; }

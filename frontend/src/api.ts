@@ -12,6 +12,8 @@ export type Option = { id: string; name: string };
 /** The answer of `/ui-config` (src/juena/server/page.py). */
 export type Config = {
   development_sign_in: boolean;
+  /** JüNA's official address. Signing in works only there. */
+  public_url: string;
   streamlit_url: string;
   models: Option[]; default_model: string;
   levels: Option[]; default_level: string;

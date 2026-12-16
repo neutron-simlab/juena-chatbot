@@ -80,10 +80,17 @@ Read more than one reference only when the task genuinely crosses those boundari
   routes are mounted in the execution container. Use `/workspace/outputs` for
   requested or reusable artifacts.
 - Do not install packages or access the network. JScatter is already installed.
-- Call `js.headless(True)` immediately after importing JScatter and before any fit or
-  `GracePlot` construction. Fits can launch live xmgrace progress plotting even when
-  the script does not explicitly create a plot. Use JScatter's native `GracePlot`
-  by default and save an editable `.agr` plus a PNG when useful; its required
+- Never write a fixed `js.headless(True)` or `headless=True`: the user runs the same
+  script on their own computer, where Grace should open its window. Write
+  `if not os.environ.get("DISPLAY"): js.headless(True)` immediately after importing
+  JScatter and before any fit or `GracePlot` construction. Keep this line: the sandbox
+  has no screen, and without it Grace writes no files there and reports no error. Fits
+  can launch live xmgrace progress plotting even when the script does not explicitly
+  create a plot. It is routine, so do not mention headless mode in the report unless
+  the user asks. Use JScatter's native `GracePlot`
+  by default and save every plot twice in `/workspace/outputs`: as a PNG, which the
+  chat shows, and under the same name as an `.agr`, which the user can download and
+  edit in Grace. Its required
   `gracebat` executable is preinstalled. Use Matplotlib's non-interactive object API
   for plots that need more complex or portable customization.
 - `write_file` only creates a new scratch path. When correcting a script that already
