@@ -319,7 +319,7 @@ def test_neutron_specialist_owns_fixed_model_and_runtime(
     assert created["agent_kwargs"]["model"] is model
     assert created["agent_kwargs"]["tools"][:-1] == list(tools)
     assert created["agent_kwargs"]["tools"][-1].name == "ask_user"
-    assert created["agent_kwargs"]["middleware"][1:-2] == middleware
+    assert created["agent_kwargs"]["middleware"][1:-1] == middleware
     assert type(created["agent_kwargs"]["middleware"][0]).__name__ == "PersonalToolsMiddleware"
     assert created["agent_kwargs"]["middleware"][0].tool_names == {"tavily_search", "tavily_extract"}
     assert created["agent_kwargs"]["response_format"].schema.__name__ == "SpecialistReport"

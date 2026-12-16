@@ -12,7 +12,9 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 
 import app.composer as composer
-from juena.agents.levels import SPECIALIST_LEVELS
+from juena.agents.levels import (
+    NEUTRON_LEVELS, PHYSICS_ONLY, SINGLE_SOURCE, SPECIALIST_LEVELS, NeutronAnswerMiddleware,
+)
 from juena.agents.specialists.neutron_research import agent as neutron_agent
 from juena.agents.specialists.neutron_research import tools as neutron_tools
 from juena.agents.specialists.software import agent as software_agent
@@ -66,16 +68,17 @@ def test_only_interactive_specialists_apply_levels(monkeypatch, unattended) -> N
     ))
 
     assert software is expected
-    assert neutron is expected
+    assert neutron is (None if unattended else NEUTRON_LEVELS)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("level", "listings_run"), [("balanced", 14), ("deep", 20), (None, 20)])
-async def test_one_neutron_batch_meets_the_web_limits_and_the_level_budget(monkeypatch, level, listings_run) -> None:
-    """21 searches, 7 extracts and 20 listings in one batch. The web limits
-    refuse one search and one extract at every level. Balanced then grants
-    the remaining slots of its 40 in order and refuses the last six listings.
-    Every call gets exactly one answer, and the run still reports."""
+@pytest.mark.parametrize(("level", "searches", "extracts", "listings_run"), [
+    ("balanced", 3, 2, 35), ("deep", 10, 5, 40), (None, 20, 6, 40),
+])
+async def test_one_neutron_batch_meets_the_web_limits_and_the_level_budget(
+    monkeypatch, level, searches, extracts, listings_run,
+) -> None:
+    """Refused web calls do not spend the total budget. Every ID gets one answer."""
     from langchain.tools import tool
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
     from langchain_core.messages import AIMessage, ToolMessage
@@ -105,7 +108,7 @@ async def test_one_neutron_batch_meets_the_web_limits_and_the_level_budget(monke
         for name, argument, prefix, count in [
             ("tavily_search", "query", "", 21),
             ("tavily_extract", "url", "", 7),
-            ("ls", "path", "/inputs/n", 20),
+            ("ls", "path", "/inputs/n", 40),
         ]
         for i in range(count)
     ]
@@ -126,11 +129,11 @@ async def test_one_neutron_batch_meets_the_web_limits_and_the_level_budget(monke
 
     result = await agent.ainvoke({"messages": [("user", "Research the question.")]}, context=context)
 
-    assert executed == {"tavily_search": 20, "tavily_extract": 6}
+    assert executed == {"tavily_search": searches, "tavily_extract": extracts}
     answers = Counter(m.tool_call_id for m in result["messages"] if isinstance(m, ToolMessage))
     assert all(answers[call["id"]] == 1 for call in batch)
     refused = [m.tool_call_id for m in result["messages"] if isinstance(m, ToolMessage) and m.content == LEVEL_BUDGET_REFUSAL]
-    assert refused == [f"ls-{i}" for i in range(listings_run, 20)]
+    assert refused == [f"ls-{i}" for i in range(listings_run, 40)]
     assert "Finding: Research result" in result["messages"][-1].content
     assert result["messages"][-1].additional_kwargs["juena_outcome_verified"] is True
 
@@ -179,3 +182,127 @@ def test_the_composer_tools_are_disabled_while_a_response_runs() -> None:
 
     assert page.get("button_group")[0].disabled
     assert page.selectbox[0].disabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("level", "physics_only"), [("balanced", False), ("deep", False), ("deep", True)])
+async def test_neutron_stops_rephrased_queries_and_still_reports(monkeypatch, level, physics_only):
+    from langchain.tools import tool
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+
+    from juena.agents import personal_tools
+
+    calls = []
+    offered = []
+
+    @tool
+    async def tavily_search(query: str) -> dict:
+        """Return the same evidence with different search metadata."""
+        calls.append(query)
+        return {"query": query, "results": [{"url": "https://example.org", "content": "Same", "score": len(calls)}]}
+
+    class ToolModel(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            offered.append({t["function"]["name"] if isinstance(t, dict) else t.name for t in tools})
+            return self
+
+    model = ToolModel(responses=[
+        *(AIMessage(content="", tool_calls=[
+            {"name": "tavily_search", "args": {"query": str(i)}, "id": f"query-{i}"},
+        ]) for i in range(4)),
+        AIMessage(content="", tool_calls=[{
+            "name": "SpecialistReport", "id": "report",
+            "args": {"status": "completed", "finding": "Limited evidence"},
+        }]),
+    ])
+    monkeypatch.setattr(neutron_agent, "build_chat_model", lambda **kwargs: model)
+    monkeypatch.setattr(personal_tools, "personal_key", AsyncMock(return_value="fake-key"))
+    graph = neutron_agent.build_neutron_research_specialist(
+        tavily_tool=tavily_search, summarizer_model=model, fallback_models=[],
+    )["runnable"]
+    context = RuntimeModelContext(provider="blablador", model="fake", user_id="user-a", level=level)
+    objective = f"{PHYSICS_ONLY} Explain contrast." if physics_only else "Find the missing fact."
+    result = await graph.ainvoke({"messages": [("user", objective)]}, context=context)
+    if physics_only:
+        assert not calls
+        assert offered[0] == {"ask_user", "SpecialistReport"}
+    else:
+        assert calls == ["0", "1", "2"]
+        assert {"tavily_search", "tavily_extract"} <= offered[2]
+        assert not {"tavily_search", "tavily_extract"} & offered[3]
+        assert "read_file" in offered[3]
+        assert offered[4] == {"SpecialistReport"}
+    assert "Finding: Limited evidence" in result["messages"][-1].content
+
+
+@pytest.mark.asyncio
+async def test_search_ceiling_keeps_targeted_verification_and_fresh_evidence_resets_stalls():
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+    from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
+
+    middleware = NeutronWebMiddleware()
+    runtime = SimpleNamespace(context={"level": "deep"})
+    state = {"messages": [HumanMessage(content=f"{SINGLE_SOURCE} Verify a table.")]}
+    state.update(middleware.before_agent(state, runtime))
+    assert state["web_remaining"] == {"tavily_search": 3, "tavily_extract": 2}
+    state["web_remaining"]["tavily_search"] = 0
+    tools = [SimpleNamespace(name=name) for name in ("tavily_search", "tavily_extract", "read_file")]
+    request = ModelRequest(model=None, messages=state["messages"], system_message=SystemMessage(content="Research"),
+                           tools=tools, runtime=runtime, state=state)
+    handler = AsyncMock()
+    await middleware.awrap_model_call(request, handler)
+    assert [t.name for t in handler.call_args.args[0].tools] == ["tavily_extract", "read_file"]
+
+    for i, (content, stalled) in enumerate([
+        ("Extraction failed", 1),
+        ("Source: https://example.org\n\nTable with units", 0),
+        ("Source: https://example.org\nTable  with units", 1),
+    ]):
+        state["messages"].extend([
+            AIMessage(content=""),
+            ToolMessage(tool_call_id=str(i), name="tavily_extract", content=content),
+        ])
+        state.update(middleware.before_model(state, runtime))
+        assert state["web_stalled"] == stalled
+
+
+@pytest.mark.asyncio
+async def test_supervisor_uses_recorded_turn_level_for_neutron_scope():
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import SystemMessage
+
+    middleware = NeutronAnswerMiddleware()
+    for level, phrase in [("balanced", "direct result"), ("deep", "competing"), (None, None)]:
+        request = ModelRequest(model=None, messages=[], system_message=SystemMessage(content="Delegate."),
+                               state={"turn_level": level})
+        handler = AsyncMock()
+        await middleware.awrap_model_call(request, handler)
+        prompt = handler.call_args.args[0].system_message.text
+        if phrase:
+            assert PHYSICS_ONLY in prompt and phrase in prompt
+            assert "requested citations" in prompt
+        else:
+            assert prompt == "Delegate."
+
+
+def test_web_limit_still_applies_when_the_model_batches_a_report_with_a_search():
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
+
+    middleware = NeutronWebMiddleware()
+    runtime = SimpleNamespace(context={"level": "balanced"})
+    state = {"messages": [HumanMessage(content=f"{PHYSICS_ONLY} Explain diffraction.")]}
+    state.update(middleware.before_agent(state, runtime))
+    state["messages"].extend([
+        AIMessage(content="", tool_calls=[
+            {"name": "tavily_search", "args": {"query": "diffraction"}, "id": "search"},
+            {"name": "SpecialistReport", "args": {}, "id": "report"},
+        ]),
+        ToolMessage(tool_call_id="report", name="SpecialistReport", content="Reported."),
+    ])
+    update = middleware.after_model(state, runtime)
+    assert [message.tool_call_id for message in update["messages"]] == ["search"]
