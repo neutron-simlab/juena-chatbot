@@ -150,7 +150,7 @@ app = create_app(
         "in the objective you send it."
     ),
     title="juena",
-    version="1.0.0",
+    version="2.0.0",
     extra_routers=(auth_router, credential_router, research_router, page_router, *_development_routers()),
     # Entered in this order inside the database lifespan, and unwound in
     # reverse before it. Research starts last so recovery can build agents only
