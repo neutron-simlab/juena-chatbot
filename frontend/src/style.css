@@ -157,6 +157,10 @@ dialog::backdrop { background: #0b1220; opacity: 0.5; overflow: hidden; overscro
 }
 @property --backdrop { syntax: '<number>'; inherits: true; initial-value: 0; }
 
+/* Labels only for screen readers are placed absolutely. They must belong to the part that
+   scrolls; otherwise they stretch the whole page, which then gets a scroll bar of its own. */
+:is(.welcome, .thread, .page, .files-body, .sidebar nav) { position: relative; }
+
 /* ---------- Start screen, sign in ---------- */
 .welcome { flex: 1; overflow-y: auto; display: grid; align-items: center; padding-block: 1rem 3rem;
   .column { display: grid; justify-items: center; gap: 1.25rem; text-align: center; } h1 { font-size: 1.625rem; } p:not(.problem, .approval p) { max-inline-size: 34rem; color: var(--quiet); } .composer { inline-size: 100%; } }
@@ -248,7 +252,7 @@ figure { justify-self: start; max-inline-size: 100%; border: 1px solid var(--lin
 .composer { position: relative; container: composer / inline-size; padding: 0.5rem; border: 1px solid var(--edge); border-radius: 1.75rem; background: var(--raised); text-align: start;
   &:focus-within { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); } &[data-over] { background: var(--tint); border-style: dashed; }
   .chips { padding: 0.25rem 0.5rem 0.5rem; }
-  textarea { field-sizing: content; flex: 1; min-inline-size: 0; min-block-size: 1.5rem; max-block-size: 12rem; margin-block: auto; padding: 0 0.25rem; border: 0; outline: 0; background: none; resize: none; font-size: 1.125rem; line-height: 1.4; }
+  textarea { field-sizing: content; flex: 1; min-inline-size: 0; min-block-size: 1.5rem; max-block-size: 12rem; margin-block: auto; padding: 0 0.25rem; border: 0; outline: 0; background: none; resize: none; font-size: 1.125rem; line-height: 1.5; /* Jost needs 1.45; with less, a scroll bar shows */ }
   ::placeholder { color: var(--quiet); opacity: 1; } }
 .composer-line { display: flex; align-items: end; gap: 0.5rem; }
 .round { flex: none; inline-size: max(2.25rem, var(--target)); min-block-size: max(2.25rem, var(--target)); border-radius: 50%; }

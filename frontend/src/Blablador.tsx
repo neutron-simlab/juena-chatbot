@@ -11,6 +11,25 @@ type State =
   | { step: 'waiting'; code: string; url: string; checking: boolean };
 
 const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
+// The open request is remembered for this browser tab, so it survives a reload and
+// the way to Blablador's page and back. The code and the address are not secret.
+const KEPT = 'blablador-approval';
+function remembered(): State {
+  try {
+    const { code, url } = JSON.parse(sessionStorage.getItem(KEPT)!);
+    return { step: 'waiting', code, url, checking: false };
+  } catch {
+    return { step: 'ready' }; // nothing is open, or the browser blocks storage for this site
+  }
+}
+function remember(state: State) {
+  try {
+    if (state.step === 'waiting') sessionStorage.setItem(KEPT, JSON.stringify({ code: state.code, url: state.url }));
+    else sessionStorage.removeItem(KEPT);
+  } catch {
+    // The approval still works as long as the page stays open.
+  }
+}
 /** How often the page asks JüNA whether the user has approved. JüNA asks Blablador no faster than Blablador allows. */
 const EVERY = 2000;
 
@@ -19,8 +38,10 @@ const EVERY = 2000;
  * of the page, so it keeps going while the user moves between chat and profile.
  */
 export function useApproval({ onConnected, onExpired }: { onConnected: () => void; onExpired: () => void }) {
-  const [state, setState] = useState<State>({ step: 'ready' });
+  const [state, setState] = useState<State>(remembered);
   const code = state.step === 'waiting' ? state.code : null;
+
+  useEffect(() => remember(state), [code]);
 
   useEffect(() => {
     if (!code) return;

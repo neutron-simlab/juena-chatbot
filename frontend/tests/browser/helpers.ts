@@ -28,6 +28,8 @@ export const ready = (page: Page) => expect(page.getByRole('status').filter({ ha
 
 /** Automatic accessibility check of what is on screen now. */
 export async function checkAccessibility(page: Page) {
+  // Only the parts of the page scroll. If the page itself could, there would be two scroll bars side by side.
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice']).analyze();
   expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map(node => node.target).join(' | ')}`)).toEqual([]);
 }

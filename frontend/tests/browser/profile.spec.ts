@@ -28,6 +28,18 @@ test('Blablador is connected by approval, without leaving the chat', async ({ pa
   await expect(box(page)).toBeVisible();
 });
 
+test('an approval in the same tab is picked up when the user comes back', async ({ page }) => {
+  const blablador = await startApproval(page);
+  const address = blablador.url();
+  await blablador.close();
+  await page.goto(address); // JüNA's page is gone now
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.goto('');
+  await expect(box(page)).toBeVisible();
+  // It is remembered only until it ends.
+  expect(await page.evaluate(() => sessionStorage.length)).toBe(0);
+});
+
 test('a declined approval says so, and can be started again', async ({ page }) => {
   const blablador = await startApproval(page);
   await blablador.getByRole('button', { name: 'Decline' }).click();
