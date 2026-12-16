@@ -230,6 +230,13 @@ cmd_ui() { ## Run the Streamlit UI natively on :9501
         --server.address=0.0.0.0 "$@"
 }
 
+cmd_page() { ## Run the React page on :5173 with live reload, against the API on :8080
+    export API_PORT
+    [ -d frontend/node_modules ] || npm --prefix frontend ci
+    echo "The API must run with JUENA_PUBLIC_URL=http://localhost:5173 (see deploy/LOCAL-DEVELOPMENT.md)."
+    npm --prefix frontend run dev -- "$@"
+}
+
 cmd_sandbox_stop() { ## Stop the local application and leave PostgreSQL running
     require_env
     "${COMPOSE_APP[@]}" stop juena-chatbot
@@ -568,6 +575,19 @@ cmd_test_integration() { ## Run the Postgres-backed tests against a fresh test d
     ensure_test_database
     JUENA_TEST_DATABASE_URL="$TEST_DATABASE_URL" \
         uv run --extra dev pytest tests/test_postgres_integration.py -q "$@"
+}
+
+cmd_page_test() { ## Run the React page's tests in a real browser; --serve only starts the test server
+    cmd_postgres_up
+    ensure_test_database
+    [ -d frontend/node_modules ] || npm --prefix frontend ci
+    npm --prefix frontend run build
+    export JUENA_TEST_DATABASE_URL="$TEST_DATABASE_URL"
+    if [ "${1:-}" = "--serve" ]; then
+        uv run --extra dev --extra services python tests/page_app.py
+    else
+        npm --prefix frontend run test:browser -- "$@"
+    fi
 }
 
 cmd_test_all() { ## Run the unit suite and the Postgres-backed tests

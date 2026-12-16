@@ -116,6 +116,37 @@ Run these from `juena-chatbot`:
 
 Press **Ctrl+C** to stop watching logs; JüNA keeps running.
 
+## The new React page
+
+A new page is being built next to the Streamlit one, in `frontend/`. You can chat
+in both. Editing files and saving keys still happen in Streamlit. `./juena up`
+builds the new page into the image and serves it at
+**<http://localhost:8080/next/>**.
+
+To change the page and see each edit at once, run it outside Docker. This needs
+Node.js 24. The address below tells the API where your browser finds the page;
+Streamlit keeps working at port 9501.
+
+```bash
+JUENA_PUBLIC_URL=http://localhost:5173 ./juena up
+./juena page
+```
+
+Open **<http://localhost:5173/next/>**. Press **Ctrl+C** to stop the page.
+
+When the API runs natively with `./juena run`, build the page once with
+`npm --prefix frontend ci` and `npm --prefix frontend run build`. Without that,
+the API still starts but `/next/` answers with an error.
+
+`./juena page-test` tries the page in a real browser. It needs no Blablador key:
+a small local program gives prepared answers. It uses the same test database as
+`./juena test-integration`, so run one at a time. The tests need a browser of
+their own; install it once with `cd frontend && npx playwright install chromium`,
+or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to a Chrome or Chromium you already have.
+`./juena page-test --serve` only starts the test server, so you can try the page
+yourself at <http://localhost:19624/next/>. `npm --prefix frontend test` runs the
+quick tests that need no browser.
+
 ## If something goes wrong
 
 | Problem | What to check |

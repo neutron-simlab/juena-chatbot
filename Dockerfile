@@ -1,5 +1,14 @@
 # Build core's frontend as part of its Git dependency wheel. Node stays here.
 FROM node:24-bookworm-slim AS node
+
+# The React page: the finished files in dist/ are all the runtime image needs.
+FROM node AS page
+WORKDIR /page
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.11-slim-bookworm AS build
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
@@ -25,6 +34,7 @@ WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 JUENA_APP_ROOT=/app
 COPY --from=build /app/.venv /app/.venv
 COPY --from=build /opt/docling-models /opt/docling-models
+COPY --from=page /page/dist ./frontend/dist
 COPY app/ ./app/
 COPY config/ ./config/
 COPY .streamlit/ ./.streamlit/

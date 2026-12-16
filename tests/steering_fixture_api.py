@@ -1,5 +1,7 @@
 """In-memory API fixture for browser acceptance; never uses provider credentials."""
 import asyncio
+import io
+import re
 import tempfile
 import threading
 import time
@@ -8,23 +10,39 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import uvicorn
+from PIL import Image
 from fastapi import FastAPI
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.tools import ToolRuntime
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from juena_core.agents.specialist_outcome import ArtifactMessageMiddleware, _identity
 from juena_core.agents.steering import SteeringMiddleware
 from juena_core.agents.ask_user import build_ask_user_tool
-from juena_core.artifacts import ArtifactStore, set_artifact_store_for_tests
+from juena_core.artifacts import ArtifactStore, get_artifact_store, set_artifact_store_for_tests
 from juena_core.server.api import endpoints
 from juena_core.server.database.connection import get_db_session
 from juena_core.sandbox.approvals import SandboxResumeInput, register_sandbox_interrupt
 
 
-def start_fixture_api():
+def start_fixture_api(port=19622, research_seconds=5):
+    """Serve the fixture until the process ends.
+
+    The words "slow", "ask", "approval", "plot" and "fail" in a message choose
+    what the stand-in model does.
+
+    Args:
+        port: Local port to listen on.
+        research_seconds: How long the research step takes.
+
+    Returns:
+        The running server; its ``checkpointer`` holds the conversations.
+    """
     @tool
     async def search(delay: int) -> str:
         """A deliberately slow, deterministic research step."""
@@ -36,6 +54,18 @@ def start_fixture_api():
         """Return a fixture result after approval; never execute a command."""
         return "Fixture command result"
 
+    @tool
+    def plot(runtime: ToolRuntime) -> str:
+        """Deliver a small image, as a finished analysis would."""
+        image = io.BytesIO()
+        Image.new("RGB", (4, 3), "white").save(image, "PNG")
+        user_id, thread_id = _identity(runtime)
+        get_artifact_store().register_artifact(
+            user_id=user_id, thread_id=thread_id, run_id=None, filename="fit.png",
+            content=image.getvalue(), caption="Fit", workspace_path="/workspace/outputs/fit.png",
+        )
+        return "Saved the plot"
+
     class Model(FakeMessagesListChatModel):
         def bind_tools(self, tools, **kwargs):
             return self
@@ -45,8 +75,12 @@ def start_fixture_api():
             last_user = next(m for m in reversed(messages) if isinstance(m, HumanMessage) and not m.additional_kwargs.get("steering"))
             after = messages[messages.index(last_user)+1:]
             results = [m.tool_call_id for m in after if isinstance(m, ToolMessage)]
+            if "fail" in last_user.content:
+                raise RuntimeError("The stand-in model was told to fail")
             if not results:
-                call = {"name":"search","args":{"delay":600 if "slow" in last_user.content else 5},"id":"fixture-search"}
+                call = {"name":"search","args":{"delay":600 if "slow" in last_user.content else research_seconds},"id":"fixture-search"}
+                if "plot" in last_user.content:
+                    call = {"name":"plot","args":{},"id":"fixture-plot"}
                 answer = AIMessage(content="", tool_calls=[call])
             elif "ask" in last_user.content and "fixture-question" not in results:
                 call = {"name":"ask_user","args":{"question":"Which fixture scope?","options":["FAIR","NeXus"]},"id":"fixture-question"}
@@ -59,11 +93,18 @@ def start_fixture_api():
                 answer = AIMessage(content=f"Fixture answer: {correction}")
             return ChatResult(generations=[ChatGeneration(message=answer)])
 
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            """Send an answer word by word, as the real models do."""
+            answer = self._generate(messages).generations[0].message
+            for word in re.findall(r"\S+\s*", answer.content) or [""]:
+                yield ChatGenerationChunk(message=AIMessageChunk(content=word, tool_calls=answer.tool_calls))
+
+    checkpointer = InMemorySaver()
     graph = create_agent(
         Model(responses=[AIMessage(content="unused")]),
-        tools=[search, execute, build_ask_user_tool("fixture")],
-        middleware=[SteeringMiddleware("supervisor"), HumanInTheLoopMiddleware(interrupt_on={"execute": True})],
-        checkpointer=InMemorySaver(),
+        tools=[search, execute, plot, build_ask_user_tool("fixture")],
+        middleware=[SteeringMiddleware("supervisor"), HumanInTheLoopMiddleware(interrupt_on={"execute": True}), ArtifactMessageMiddleware()],
+        checkpointer=checkpointer,
     )
 
     async def agent(*args, **kwargs):
@@ -95,12 +136,13 @@ def start_fixture_api():
     app.dependency_overrides[get_db_session] = session
     register_sandbox_interrupt()
     app.include_router(endpoints.build_api_router(principal, run_controls=True, resume_input=SandboxResumeInput))
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=19622, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
     deadline = time.monotonic() + 5
     while not server.started:
         if time.monotonic() > deadline:
             raise RuntimeError("Fixture API did not start")
         time.sleep(0.02)
+    server.checkpointer = checkpointer
     return server
 

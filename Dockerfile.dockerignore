@@ -5,10 +5,14 @@
 !README.md
 !src
 !app
+!frontend
 !config
 !.streamlit
 !main.py
 !docker-entrypoint.sh
+frontend/node_modules
+frontend/dist
+frontend/test-results
 **/__pycache__
 **/*.pyc
 **/.env

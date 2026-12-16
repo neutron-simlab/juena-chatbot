@@ -30,6 +30,7 @@ from juena.server.auth.cors import SamlLogoutCORSMiddleware
 from juena.server.credential_endpoints import router as credential_router, require_chat_credentials
 from juena.server.auth.principal import session_principal
 from juena.server.auth.saml import saml_lifespan
+from juena.server.page import router as page_router
 from juena.server.tool_labels import JUENA_TOOL_LABELS
 from juena.server.research.endpoints import router as research_router
 from juena.server.tracing import langfuse_lifespan, start_langfuse
@@ -150,7 +151,7 @@ app = create_app(
     ),
     title="juena",
     version="1.0.0",
-    extra_routers=(auth_router, credential_router, research_router, *_development_routers()),
+    extra_routers=(auth_router, credential_router, research_router, page_router, *_development_routers()),
     # Entered in this order inside the database lifespan, and unwound in
     # reverse before it. Research starts last so recovery can build agents only
     # after their resources are ready; it stops before those resources close.

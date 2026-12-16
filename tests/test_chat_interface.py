@@ -18,7 +18,7 @@ import pytest
 
 from juena_core.schema.server import ChatMessage
 from juena_core.schema.upload_limits import CHAT_INPUT_MAX_CHARS
-from app.starters import StarterPrompt as chat_interface_starter
+from juena.starters import StarterPrompt as chat_interface_starter
 
 
 class _SessionState(dict):

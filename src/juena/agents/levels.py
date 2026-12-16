@@ -28,6 +28,9 @@ from juena_core.agents.thinking_level import Level
 BALANCED_TOOL_BUDGET = 40
 DEEP_TOOL_BUDGET = SPECIALIST_TOOL_CALL_LIMIT
 
+#: The level a new message starts with.
+DEFAULT_LEVEL = "balanced"
+
 _RESERVE = ReportWhenToolsRunOutMiddleware.REPORT_RESERVE
 
 

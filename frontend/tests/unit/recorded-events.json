@@ -1,0 +1,563 @@
+{
+ "question": {
+  "events": [
+   {
+    "type": "thread",
+    "thread_id": "question"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000001",
+    "thread_id": "question",
+    "state": "preparing",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "thinking",
+    "label": "Thinking…"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000001",
+    "thread_id": "question",
+    "state": "running",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "search(1)",
+    "tool": "search",
+    "tool_call_id": "fixture-search",
+    "from_subagent": false
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000001",
+    "thread_id": "question",
+    "state": "running",
+    "error": null,
+    "instructions": [
+     {
+      "id": "correction-1",
+      "text": "Use only the NeXus evidence",
+      "status": "received",
+      "recipients": []
+     }
+    ]
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran search",
+    "tool": "search",
+    "tool_call_id": "fixture-search",
+    "failed": false,
+    "from_subagent": false
+   },
+   {
+    "type": "message",
+    "content": {
+     "type": "human",
+     "id": "steering:00000000-0000-0000-0000-000000000001:correction-1",
+     "content": "Use only the NeXus evidence",
+     "tool_calls": [],
+     "tool_call_id": null,
+     "run_id": "00000000-0000-0000-0000-000000000001",
+     "thread_id": null,
+     "response_metadata": {},
+     "custom_data": {
+      "steering": {
+       "instruction_id": "correction-1",
+       "run_id": "00000000-0000-0000-0000-000000000001",
+       "status": "received",
+       "recipients": []
+      }
+     },
+     "timestamp": null
+    }
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000001",
+    "thread_id": "question",
+    "state": "running",
+    "error": null,
+    "instructions": [
+     {
+      "id": "correction-1",
+      "text": "Use only the NeXus evidence",
+      "status": "applied",
+      "recipients": [
+       "supervisor:model:00000000-0000-0000-0000-000000000002"
+      ]
+     }
+    ]
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "Question for you: “Which fixture scope?”",
+    "tool": "ask_user",
+    "tool_call_id": "fixture-question",
+    "from_subagent": false
+   },
+   {
+    "type": "clarification_required",
+    "interrupt_id": "00000000-0000-0000-0000-000000000003",
+    "asked_by": "fixture",
+    "question": "Which fixture scope?",
+    "options": [
+     "FAIR",
+     "NeXus"
+    ]
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000001",
+    "thread_id": "question",
+    "state": "paused",
+    "error": null,
+    "instructions": [
+     {
+      "id": "correction-1",
+      "text": "Use only the NeXus evidence",
+      "status": "applied",
+      "recipients": [
+       "supervisor:model:00000000-0000-0000-0000-000000000002"
+      ]
+     }
+    ]
+   }
+  ],
+  "resumed": [
+   {
+    "type": "thread",
+    "thread_id": "question"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000004",
+    "thread_id": "question",
+    "state": "preparing",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "thinking",
+    "label": "Thinking…"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000004",
+    "thread_id": "question",
+    "state": "running",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran ask_user",
+    "tool": "ask_user",
+    "tool_call_id": "fixture-question",
+    "failed": false,
+    "from_subagent": false
+   },
+   {
+    "type": "status",
+    "phase": "done",
+    "label": ""
+   },
+   {
+    "type": "token",
+    "content": "Fixture "
+   },
+   {
+    "type": "token",
+    "content": "answer: "
+   },
+   {
+    "type": "token",
+    "content": "Use "
+   },
+   {
+    "type": "token",
+    "content": "only "
+   },
+   {
+    "type": "token",
+    "content": "the "
+   },
+   {
+    "type": "token",
+    "content": "NeXus "
+   },
+   {
+    "type": "token",
+    "content": "evidence"
+   },
+   {
+    "type": "message",
+    "content": {
+     "type": "ai",
+     "id": "lc_run--00000000-0000-0000-0000-000000000005",
+     "content": "Fixture answer: Use only the NeXus evidence",
+     "tool_calls": [],
+     "tool_call_id": null,
+     "run_id": "00000000-0000-0000-0000-000000000004",
+     "thread_id": null,
+     "response_metadata": {},
+     "custom_data": {},
+     "timestamp": null
+    }
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000004",
+    "thread_id": "question",
+    "state": "completed",
+    "error": null,
+    "instructions": []
+   }
+  ],
+  "stored": [
+   {
+    "type": "human",
+    "id": "00000000-0000-0000-0000-000000000006",
+    "content": "Please ask about fixture scope",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "question",
+    "response_metadata": {},
+    "custom_data": {},
+    "timestamp": null
+   },
+   {
+    "type": "human",
+    "id": "steering:00000000-0000-0000-0000-000000000001:correction-1",
+    "content": "Use only the NeXus evidence",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "question",
+    "response_metadata": {},
+    "custom_data": {
+     "steering": {
+      "instruction_id": "correction-1",
+      "run_id": "00000000-0000-0000-0000-000000000001",
+      "status": "applied",
+      "recipients": [
+       "supervisor:model:00000000-0000-0000-0000-000000000002"
+      ]
+     }
+    },
+    "timestamp": null
+   },
+   {
+    "type": "ai",
+    "id": "lc_run--00000000-0000-0000-0000-000000000005",
+    "content": "Fixture answer: Use only the NeXus evidence",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "question",
+    "response_metadata": {},
+    "custom_data": {},
+    "timestamp": null
+   }
+  ]
+ },
+ "stop": {
+  "events": [
+   {
+    "type": "thread",
+    "thread_id": "stop"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000007",
+    "thread_id": "stop",
+    "state": "preparing",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "thinking",
+    "label": "Thinking…"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000007",
+    "thread_id": "stop",
+    "state": "running",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "search(600)",
+    "tool": "search",
+    "tool_call_id": "fixture-search",
+    "from_subagent": false
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000007",
+    "thread_id": "stop",
+    "state": "stopping",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000007",
+    "thread_id": "stop",
+    "state": "cancelled",
+    "error": null,
+    "instructions": []
+   }
+  ],
+  "stored": [
+   {
+    "type": "human",
+    "id": "00000000-0000-0000-0000-000000000008",
+    "content": "Research a slow fixture",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "stop",
+    "response_metadata": {},
+    "custom_data": {},
+    "timestamp": null
+   },
+   {
+    "type": "ai",
+    "id": "stopped:00000000-0000-0000-0000-000000000007",
+    "content": "Response stopped.",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "stop",
+    "response_metadata": {},
+    "custom_data": {
+     "run_status": "cancelled"
+    },
+    "timestamp": null
+   }
+  ]
+ },
+ "plot": {
+  "events": [
+   {
+    "type": "thread",
+    "thread_id": "plot"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000009",
+    "thread_id": "plot",
+    "state": "preparing",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "thinking",
+    "label": "Thinking…"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000009",
+    "thread_id": "plot",
+    "state": "running",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "plot",
+    "tool": "plot",
+    "tool_call_id": "fixture-plot",
+    "from_subagent": false
+   },
+   {
+    "type": "artifact",
+    "artifact_id": "00000000-0000-0000-0000-00000000000a",
+    "filename": "fit.png",
+    "mime_type": "image/png",
+    "kind": "image",
+    "size": 76,
+    "width": 4,
+    "height": 3,
+    "caption": "Fit",
+    "created_at": "2026-01-01T00:00:00Z",
+    "category": "result",
+    "workspace_path": "/workspace/outputs/fit.png",
+    "group_id": null,
+    "group_label": null,
+    "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAE0lEQVR4nGP8//8/AwwwwVnoHABvLQMDNeDq7AAAAABJRU5ErkJggg=="
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran plot",
+    "tool": "plot",
+    "tool_call_id": "fixture-plot",
+    "failed": false,
+    "from_subagent": false
+   },
+   {
+    "type": "status",
+    "phase": "done",
+    "label": ""
+   },
+   {
+    "type": "token",
+    "content": "Fixture "
+   },
+   {
+    "type": "token",
+    "content": "answer: "
+   },
+   {
+    "type": "token",
+    "content": "original "
+   },
+   {
+    "type": "token",
+    "content": "scope"
+   },
+   {
+    "type": "message",
+    "content": {
+     "type": "ai",
+     "id": "lc_run--00000000-0000-0000-0000-00000000000b",
+     "content": "Fixture answer: original scope",
+     "tool_calls": [],
+     "tool_call_id": null,
+     "run_id": "00000000-0000-0000-0000-000000000009",
+     "thread_id": null,
+     "response_metadata": {},
+     "custom_data": {},
+     "timestamp": null
+    }
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000009",
+    "thread_id": "plot",
+    "state": "completed",
+    "error": null,
+    "instructions": []
+   }
+  ],
+  "stored": [
+   {
+    "type": "human",
+    "id": "00000000-0000-0000-0000-00000000000c",
+    "content": "Make a plot",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "plot",
+    "response_metadata": {},
+    "custom_data": {},
+    "timestamp": null
+   },
+   {
+    "type": "ai",
+    "id": "lc_run--00000000-0000-0000-0000-00000000000b",
+    "content": "Fixture answer: original scope",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "plot",
+    "response_metadata": {},
+    "custom_data": {
+     "artifacts": [
+      {
+       "artifact_id": "00000000-0000-0000-0000-00000000000a",
+       "filename": "fit.png",
+       "mime_type": "image/png",
+       "kind": "image",
+       "size": 76,
+       "width": 4,
+       "height": 3,
+       "caption": "Fit",
+       "created_at": "2026-01-01T00:00:00Z",
+       "category": "result",
+       "workspace_path": "/workspace/outputs/fit.png",
+       "group_id": null,
+       "group_label": null
+      }
+     ]
+    },
+    "timestamp": null
+   }
+  ]
+ },
+ "failure": {
+  "events": [
+   {
+    "type": "thread",
+    "thread_id": "failure"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-00000000000d",
+    "thread_id": "failure",
+    "state": "preparing",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "thinking",
+    "label": "Thinking…"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-00000000000d",
+    "thread_id": "failure",
+    "state": "running",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "error",
+    "content": "Internal server error"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-00000000000d",
+    "thread_id": "failure",
+    "state": "failed",
+    "error": "The response failed",
+    "instructions": []
+   }
+  ],
+  "stored": [
+   {
+    "type": "human",
+    "id": "00000000-0000-0000-0000-00000000000e",
+    "content": "Please fail",
+    "tool_calls": [],
+    "tool_call_id": null,
+    "run_id": null,
+    "thread_id": "failure",
+    "response_metadata": {},
+    "custom_data": {},
+    "timestamp": null
+   }
+  ]
+ }
+}

@@ -39,12 +39,12 @@ logger = get_logger(__name__)
 
 
 def _safe_return_url(candidate: str | None) -> str:
-    base = global_config.UI_PUBLIC_URL.rstrip("/")
     if not candidate:
-        return base
-    expected = urlparse(base)
-    parsed = urlparse(candidate)
-    if parsed.scheme != expected.scheme or parsed.netloc != expected.netloc:
+        return global_config.UI_PUBLIC_URL.rstrip("/")
+    # Streamlit's address and the API's own, which also serves the page under
+    # /next/. Production uses one address for both.
+    ours = [urlparse(url)[:2] for url in (global_config.UI_PUBLIC_URL, global_config.JUENA_PUBLIC_URL)]
+    if urlparse(candidate)[:2] not in ours:
         raise HTTPException(status_code=400, detail="Unsafe authentication return URL")
     return candidate
 
@@ -124,7 +124,7 @@ async def login(
     """Start a SAML sign-in: record the request and send the browser to IFFLogin.
 
     Args:
-        return_to: UI address to come back to; it must be on the UI's origin.
+        return_to: Page to come back to; it must be on one of JüNA's own origins.
         session: Database session.
 
     Returns:
@@ -171,7 +171,7 @@ async def dev_login(
     in production - only the identity proof is skipped.
 
     Args:
-        return_to: UI address to come back to; it must be on the UI's origin.
+        return_to: Page to come back to; it must be on one of JüNA's own origins.
         session: Database session.
 
     Returns:
