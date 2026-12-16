@@ -20,6 +20,15 @@ def _specialist(args: dict[str, Any]) -> str:
     return short(args.get("specialist") or "specialist").replace("-", " ")
 
 
+def _report(args: dict[str, Any]) -> str:
+    # The answer a specialist ends with. ToolStrategy(SpecialistReport) turns it
+    # into a tool call named after the class.
+    return {
+        "blocked": "Report that the work is blocked",
+        "failed": "Report that the work failed",
+    }.get(args.get("status"), "Report the findings")
+
+
 JUENA_TOOL_LABELS: dict[str, ToolLabel] = {
     "analyze_tiff": lambda args: f"Analyze detector TIFFs: {short(args.get('operation'))}",
     "search_code_semantic": lambda args: describe(
@@ -38,4 +47,5 @@ JUENA_TOOL_LABELS: dict[str, ToolLabel] = {
     "list_research": lambda args: "List background research",
     "tavily_search": lambda args: describe("Search the web", quote(args.get("query")), sep=": "),
     "tavily_extract": lambda args: describe("Read a web page", quote(args.get("url")), sep=": "),
+    "SpecialistReport": _report,
 }

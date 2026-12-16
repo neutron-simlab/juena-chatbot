@@ -1,6 +1,6 @@
 """Tests for the two product-defined starter topics."""
 
-from app.starters import PLOT_STARTER, build_starter_prompts, global_config
+from juena.starters import PLOT_STARTER, build_starter_prompts, global_config
 
 
 def test_starters_are_exactly_the_two_neutron_topics_when_preview_is_off(monkeypatch) -> None:

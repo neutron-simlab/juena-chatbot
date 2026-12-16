@@ -12,8 +12,10 @@ which bundled dataset you used.
 ## Locating the files
 
 ```python
+import os
 import jscatter as js
-js.headless(True)
+if not os.environ.get("DISPLAY"):  # no screen
+    js.headless(True)
 
 path = js.examples.datapath            # directory holding every file below
 data = js.dL(js.examples.datapath + '/exampledata.dat')

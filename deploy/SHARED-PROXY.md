@@ -139,6 +139,11 @@ them into the installed `/etc/juena-edge/nginx.with-juena.conf` by hand, and
 keep `location` blocks free of their own `add_header`, which would drop them. Do not run competing lifecycle commands from multiple
 checkouts against the same Compose project.
 
+nginx also needs the list of paths that go to the API. When a release adds one,
+such as `next` and `ui-config` for the React page, copy that `location` line
+into the installed `nginx.with-juena.conf`. Until then nginx sends the new path
+to Streamlit, which answers with its own page.
+
 The same applies to logging. Copy the `log_format juena_access` line and the
 JueNA server block's `access_log` and `error_log` lines into the installed
 `nginx.with-juena.conf` and `nginx.metadata.conf`, and the `logging:` block

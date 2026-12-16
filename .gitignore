@@ -77,3 +77,7 @@ DOCS/
 
 # Local coding-agent instructions
 AGENTS.md
+
+# React page
+node_modules/
+frontend/test-results/

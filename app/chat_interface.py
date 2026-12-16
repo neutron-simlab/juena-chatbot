@@ -29,7 +29,7 @@ from juena_core.ui.streaming import (
     update_instruction_messages,
 )
 
-from app.starters import build_starter_prompts
+from juena.starters import build_starter_prompts
 from app.ui_components import (
     render_chat_input_styles,
     render_header_with_logo,
