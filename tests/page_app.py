@@ -2,9 +2,10 @@
 
 Everything runs as in production: sign-in, database, agent, streaming, stop,
 uploads and the page itself. Two things are replaced. A small local program
-answers in Blablador's place, so a test knows every answer in advance. And the
-agent gets two extra tools, one that only waits and one that delivers a plot,
-because running real code needs the sandbox.
+answers in Blablador's place, so a test knows every answer in advance. It also
+plays Blablador's key service, approval page included, and checks Tavily keys.
+And the agent gets two extra tools, one that only waits and one that delivers a
+plot, because running real code needs the sandbox.
 
 Start it with ``./juena page-test`` (or ``./juena page-test --serve`` to try the
 page by hand). A word in square brackets chooses the answer: ``[formulas]``,
@@ -18,6 +19,7 @@ import io
 import json
 import os
 import re
+import secrets
 import tempfile
 import threading
 from pathlib import Path
@@ -49,7 +51,7 @@ os.environ.update({
 
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, Request  # noqa: E402
-from fastapi.responses import JSONResponse, StreamingResponse  # noqa: E402
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse  # noqa: E402
 from langchain.tools import ToolRuntime  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
@@ -57,6 +59,7 @@ from PIL import Image, ImageDraw  # noqa: E402
 import juena_core.config  # noqa: E402
 from juena.agents import juena_agent  # noqa: E402
 from juena.core.config import Config, _configure_core  # noqa: E402
+from juena.server import blablador_connect, credentials  # noqa: E402
 from juena_core.agents.specialist_outcome import _identity  # noqa: E402
 from juena_core.artifacts import get_artifact_store  # noqa: E402
 
@@ -131,6 +134,51 @@ async def complete(request: Request):
     return StreamingResponse(words(), media_type="text/event-stream")
 
 
+# Blablador's key service: the page asks for a key, the user approves it on the
+# service's own page, and JüNA collects it. The codes use Blablador's letters.
+_approvals: dict[str, dict] = {}
+
+
+@blablador.post("/api/v1/key-requests")
+async def request_key() -> dict:
+    """Open a request for a key, as Blablador's service does."""
+    code = "-".join("".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(4)) for _ in range(2))
+    _approvals[code] = {"request_id": secrets.token_hex(8), "status": "pending"}
+    return {"user_code": code, "request_id": _approvals[code]["request_id"], "interval": 1, "expires_in": 600,
+            "approve_url": f"http://127.0.0.1:{MODEL_PORT}/key-requests/{code}"}
+
+
+@blablador.get("/key-requests/{code}", response_class=HTMLResponse)
+async def approval_page(code: str) -> str:
+    """The page where the user approves or declines."""
+    return (f"<!doctype html><title>Blablador</title><h1>JüNA Chatbot asks for a key</h1><p>{code}</p>"
+            f'<form method="post" action="{code}/approved"><button>Approve</button></form>'
+            f'<form method="post" action="{code}/denied"><button>Decline</button></form>')
+
+
+@blablador.post("/key-requests/{code}/{decision}", response_class=HTMLResponse)
+async def decide(code: str, decision: str) -> str:
+    """Record the user's decision."""
+    _approvals[code]["status"] = decision
+    return "<!doctype html><p>Done. You can close this tab.</p>"
+
+
+@blablador.post("/api/v1/key-requests/poll")
+async def poll_key(request: Request) -> dict:
+    """Tell JüNA how the request stands, and hand over the key once approved."""
+    request_id = (await request.json())["request_id"]
+    status = next(item["status"] for item in _approvals.values() if item["request_id"] == request_id)
+    return {"status": status, "token": "page-test-key"} if status == "approved" else {"status": status}
+
+
+@blablador.get("/usage")
+async def tavily_usage(request: Request) -> JSONResponse:
+    """Tavily's key check. It refuses one key, so a test can see a refusal."""
+    if request.headers["authorization"] == "Bearer refused-key":
+        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    return JSONResponse({"key": {"usage": 0}})
+
+
 @tool
 async def wait(seconds: int) -> str:
     """Wait, as a long search would."""
@@ -165,6 +213,10 @@ def main() -> None:
     Config.BLABLADOR_BASE_URL = f"http://127.0.0.1:{MODEL_PORT}"
     juena_core.config._settings = None
     _configure_core()
+    blablador_connect.API_ENDPOINT = blablador_connect._GENERATOR = Config.BLABLADOR_BASE_URL
+    blablador_connect._REQUESTS = f"{Config.BLABLADOR_BASE_URL}/api/v1/key-requests"
+    addresses = credentials.service_endpoint
+    credentials.service_endpoint = lambda service: Config.BLABLADOR_BASE_URL if service == "tavily" else addresses(service)
     research_tools = juena_agent.build_research_tools
     juena_agent.build_research_tools = lambda names: [*research_tools(names), wait, deliver_plot]
 

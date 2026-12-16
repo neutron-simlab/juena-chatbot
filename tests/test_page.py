@@ -57,6 +57,14 @@ async def test_a_suggestion_that_runs_code_needs_the_sandbox(monkeypatch, sandbo
     assert ("Plot with Python" in labels) is sandbox
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox", [True, False])
+async def test_the_page_knows_whether_a_named_file_reaches_the_analysis(monkeypatch, sandbox: bool) -> None:
+    monkeypatch.setattr(global_config, "SANDBOX_ENABLED", sandbox)
+
+    assert (await page.ui_config())["analysis"] is sandbox
+
+
 @pytest.fixture
 def built_page(tmp_path: Path, monkeypatch):
     """An application serving a small stand-in for ``npm run build``'s output."""

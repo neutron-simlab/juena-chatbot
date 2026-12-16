@@ -3,18 +3,21 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 
-const NARROW = matchMedia('(max-width: 56rem)');
-
-/** True on phones and narrow windows, where side panels become drawers. */
-export function useNarrow() {
-  const [narrow, setNarrow] = useState(NARROW.matches);
+function useMedia(query: MediaQueryList) {
+  const [matches, setMatches] = useState(query.matches);
   useEffect(() => {
-    const update = () => setNarrow(NARROW.matches);
-    NARROW.addEventListener('change', update);
-    return () => NARROW.removeEventListener('change', update);
+    const update = () => setMatches(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
   }, []);
-  return narrow;
+  return matches;
 }
+const NARROW = matchMedia('(max-width: 56rem)');
+const WIDE = matchMedia('(min-width: 72rem)');
+/** True on phones and narrow windows, where side panels become drawers. */
+export const useNarrow = () => useMedia(NARROW);
+/** True where the files fit beside the menu and the conversation. */
+export const useWide = () => useMedia(WIDE);
 
 type MenuItem = { label: string; hint?: string; icon: ReactNode; danger?: boolean; onSelect: () => void };
 

@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { LoaderCircle, LogOut, MessageCircleQuestion, Pencil, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
+import { LoaderCircle, LogOut, MessageCircleQuestion, Pencil, Plus, Trash2, TriangleAlert, UserRound, X } from 'lucide-react';
 import type { Chat } from './api';
 import { Confirm, Menu } from './ui';
 
@@ -17,10 +17,10 @@ const MARKS: Record<Mark, { text: string; icon: ReactNode }> = {
   unread: { text: 'New answer', icon: <span className="dot" /> },
 };
 
-export function Sidebar({ chats, current, name, problem, markOf, onOpen, onNew, onRename, onDelete, onClose }: {
+export function Sidebar({ chats, current, name, problem, markOf, onOpen, onNew, onRename, onDelete, onProfile, onClose }: {
   chats: Chat[]; current: string; name: string; problem: string; markOf: (id: string) => Mark | undefined;
   onOpen: (id: string) => void; onNew: () => void; onRename: (id: string, title: string) => void; onDelete: (id: string) => void;
-  onClose?: () => void;
+  onProfile: () => void; onClose?: () => void;
 }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Chat | null>(null);
@@ -67,6 +67,7 @@ export function Sidebar({ chats, current, name, problem, markOf, onOpen, onNew, 
     {/* A real form, because signing out leads the browser through IFFLogin's pages. */}
     <form ref={signOut} action="/auth/logout" method="post" hidden />
     <Menu label="Account" className="account" align="start" items={[
+      { label: 'My profile', icon: <UserRound aria-hidden />, onSelect: onProfile },
       { label: 'Sign out', icon: <LogOut aria-hidden />, onSelect: () => signOut.current!.submit() },
     ]}><span className="avatar" aria-hidden>{[...name][0]}</span><span className="account-name">{name}</span></Menu>
     {deleting && <Confirm title="Delete this conversation?" action="Delete conversation" onClose={() => setDeleting(null)}

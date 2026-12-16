@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Inbox, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { getResearch, isSignedOut, reasonFor, type Config, type Research, type Settings, type User } from './api';
+import { ConnectBlablador, type ApprovalFlow } from './Blablador';
 import { Composer, EMPTY, type Draft } from './Composer';
 import { isLive, type Turn } from './conversation';
 import { MOST_AT_ONCE, type useConversations } from './useConversations';
@@ -26,16 +27,17 @@ function useResearch(thread: string, known: boolean, live: boolean) {
 }
 
 /** One conversation, or the start screen while it has no question yet. */
-export function Chat({ thread, turns, conversations, config, user, settings, draft, onSettings, onDraft, onExpired }: {
+export function Chat({ thread, turns, conversations, config, user, settings, draft, approval, onSettings, onDraft, onProfile, onExpired }: {
   thread: string; turns: Turn[]; conversations: ReturnType<typeof useConversations>;
-  config: Config; user: User; settings: Settings; draft: Draft;
-  onSettings: (settings: Settings) => void; onDraft: (change: (draft: Draft) => Draft) => void; onExpired: () => void;
+  config: Config; user: User; settings: Settings; draft: Draft; approval: ApprovalFlow;
+  onSettings: (settings: Settings) => void; onDraft: (change: (draft: Draft) => Draft) => void; onProfile: () => void; onExpired: () => void;
 }) {
   const [problem, setProblem] = useState('');
   const last = turns.at(-1);
   const live = isLive(last);
   // The API knows a conversation once it has accepted its first question.
-  const research = useResearch(thread, turns.some(turn => turn.runId || turn.state === 'completed'), live);
+  const known = turns.some(turn => turn.runId || turn.state === 'completed');
+  const research = useResearch(thread, known, live);
 
   const attempt = (request: Promise<unknown>) => request.then(() => setProblem(''), error => isSignedOut(error) ? onExpired() : setProblem(reasonFor(error)));
   /** Starts an answer, unless too many are running already. */
@@ -53,13 +55,14 @@ export function Chat({ thread, turns, conversations, config, user, settings, dra
     else if (send(text, draft.files)) onDraft(() => EMPTY);
   };
 
-  const composer = <Composer {...{ config, settings, draft, onSettings, onSend }} isNew={!turns.length} onDraft={draft => onDraft(() => draft)}
+  const composer = <Composer {...{ config, settings, draft, onSettings, onSend, onExpired }} thread={known ? thread : undefined} isNew={!turns.length} onDraft={draft => onDraft(() => draft)}
     state={!live ? 'ready' : last!.state === 'running' ? 'running' : last!.state === 'preparing' ? 'preparing' : 'stopping'}
     onStop={() => void attempt(conversations.stop(thread))} />;
   const refusal = problem && <p className="problem" role="alert"><TriangleAlert aria-hidden />{problem}</p>;
   const connect = <div className="connect">
     <p>Connect Blablador to start chatting. It provides JüNA’s AI models, and you only do this once.</p>
-    <a className="button primary" href={config.streamlit_url} target="_blank" rel="noreferrer">Connect Blablador</a>
+    <ConnectBlablador approval={approval} saved={user.credentials.blablador.saved} />
+    {approval.state.step !== 'waiting' && <p className="note">Already have a key? <button type="button" className="link" onClick={onProfile}>Enter it in My profile</button></p>}
   </div>;
 
   if (!turns.length) return <div className="welcome"><div className="column">

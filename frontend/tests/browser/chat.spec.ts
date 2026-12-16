@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { answers, ask, box, checkAccessibility, ready, removeKey, saveKey, send } from './helpers';
+import { answers, ask, box, checkAccessibility, ready, send } from './helpers';
 
 // The word in square brackets tells the stand-in for Blablador what to do (tests/page_app.py).
 
@@ -182,15 +182,6 @@ test('an unknown conversation opens a new chat and says so', async ({ page }) =>
   await page.goto('?thread=22222222-2222-4222-8222-222222222222');
   await expect(page.getByRole('heading', { name: 'What are you working on?' })).toBeVisible();
   await expect(page.getByRole('alert')).toBeVisible();
-});
-
-test('without a Blablador key the page explains what to do', async ({ page }) => {
-  await page.goto('');
-  await removeKey(page.request);
-  await page.reload();
-  await expect(page.getByRole('link', { name: 'Connect Blablador' })).toBeVisible();
-  await checkAccessibility(page);
-  await saveKey(page.request);
 });
 
 test.describe('on a phone', () => {

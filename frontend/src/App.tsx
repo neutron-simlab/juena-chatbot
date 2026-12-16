@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Menu as MenuIcon, SquarePen } from 'lucide-react';
-import { ApiError, deleteChat, getChats, getConfig, getUser, isSignedOut, reasonFor, renameChat, type Chat, type Config, type Settings, type User } from './api';
+import { FolderOpen, Menu as MenuIcon, SquarePen } from 'lucide-react';
+import { ApiError, deleteChat, getChats, getConfig, getUser, isSignedOut, reasonFor, renameChat, type Chat, type Config, type Keys, type Settings, type User } from './api';
+import { useApproval } from './Blablador';
 import { Chat as ChatView, prepareThread } from './Chat';
 import { EMPTY, type Draft } from './Composer';
 import { isLive } from './conversation';
+import { Files } from './Files';
+import { askAbout } from './mention';
+import { Profile } from './Profile';
 import { Front, SignIn } from './SignIn';
 import { nameOf, Sidebar, type Mark } from './Sidebar';
-import { Drawer, useNarrow } from './ui';
+import { Drawer, useNarrow, useWide } from './ui';
 import { useConversations } from './useConversations';
 
 type Screen =
@@ -51,12 +55,18 @@ export function App() {
 /** The conversation named in the address, so a reload and the Back button find it again. */
 const fromAddress = () => new URLSearchParams(location.search).get('thread');
 const addressOf = (thread?: string) => thread ? `?thread=${encodeURIComponent(thread)}` : location.pathname;
+const PROFILE = '?page=profile';
+const pageInAddress = () => new URLSearchParams(location.search).get('page') === 'profile' ? 'profile' : 'chat';
 
 function Home({ config, user, chats, onChange, onExpired }: {
   config: Config; user: User; chats: Chat[]; onChange: (news: { chats?: Chat[]; user?: User }) => void; onExpired: () => void;
 }) {
-  const narrow = useNarrow();
+  const narrow = useNarrow(), wide = useWide();
   const [menuOpen, setMenuOpen] = useState(false);
+  // Open from the start where there is room for it, as a drawer elsewhere.
+  const [filesOpen, setFilesOpen] = useState(wide);
+  useEffect(() => setFilesOpen(wide), [wide]);
+  const [page, setPage] = useState<'chat' | 'profile'>(pageInAddress);
   const [problem, setProblem] = useState('');
   const [settings, setSettings] = useState<Settings>({ model: config.default_model, level: config.default_level });
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -68,10 +78,17 @@ function Home({ config, user, chats, onChange, onExpired }: {
   shown.current = current;
 
   const listChats = async () => onChange({ chats: await getChats() });
+  /** The keys a change answered with, or asks for them. */
+  const updateKeys = (keys?: Keys) => {
+    if (keys) onChange({ user: { ...user, credentials: keys, chat_ready: keys.blablador.available } });
+    else getUser().then(user => onChange({ user }), () => {});
+  };
+  const approval = useApproval({ onConnected: () => updateKeys(), onExpired });
   const conversations = useConversations({
     settings, onExpired,
     onStarted: thread => {
-      if (thread === shown.current) history.replaceState(null, '', addressOf(thread));
+      // Not while the profile is open: its address stays until the user goes back.
+      if (thread === shown.current && pageInAddress() === 'chat') history.replaceState(null, '', addressOf(thread));
       void listChats().catch(() => {}); // the answer is more important than the list
     },
     onEnded: thread => { if (thread !== shown.current) setUnread(now => [...now, thread]); },
@@ -96,22 +113,33 @@ function Home({ config, user, chats, onChange, onExpired }: {
   };
 
   const show = (thread: string) => {
+    setPage('chat');
     setCurrent(thread);
     setUnread(now => now.filter(item => item !== thread));
     setMenuOpen(false);
   };
   const open = (thread: string) => {
-    if (thread !== current) history.pushState(null, '', addressOf(thread));
+    if (thread !== current || page !== 'chat') history.pushState(null, '', addressOf(thread));
     show(thread);
   };
   const startNew = () => {
     const thread = conversations.all[fresh]?.length ? crypto.randomUUID() : fresh;
     setFresh(thread);
-    if (fromAddress()) history.pushState(null, '', addressOf());
+    if (fromAddress() || page !== 'chat') history.pushState(null, '', addressOf());
     show(thread);
   };
+  const openProfile = () => {
+    if (page !== 'profile') history.pushState(null, '', PROFILE);
+    setPage('profile');
+    setMenuOpen(false);
+  };
+  /** Back to the conversation that was open before. A new one gets an address with its first question. */
+  const backToChat = () => {
+    history.pushState(null, '', current !== fresh || conversations.all[fresh]?.length ? addressOf(current) : addressOf());
+    show(current);
+  };
   useEffect(() => {
-    const go = () => show(fromAddress() ?? fresh);
+    const go = () => pageInAddress() === 'profile' ? setPage('profile') : show(fromAddress() ?? fresh);
     addEventListener('popstate', go);
     return () => removeEventListener('popstate', go);
   }, [fresh]);
@@ -143,9 +171,15 @@ function Home({ config, user, chats, onChange, onExpired }: {
     return !unread.includes(thread) ? undefined : last?.state === 'failed' ? 'failed' : 'unread';
   };
   const turns = conversations.all[current];
-  const chat = chats.find(chat => chat.thread_id === current);
-  const sidebar = (onClose?: () => void) => <Sidebar {...{ chats, current, problem, onClose, markOf }}
-    name={user.display_name || user.email || 'Account'} onOpen={open} onNew={startNew}
+  const chat = page === 'chat' ? chats.find(chat => chat.thread_id === current) : undefined;
+  const files = (onClose: () => void) => <Files key={current} thread={current} exists={!!chat} live={isLive(turns?.at(-1))} {...{ onClose, onExpired }}
+    onAsk={path => {
+      setDrafts(now => ({ ...now, [current]: { ...now[current] ?? EMPTY, text: askAbout(now[current]?.text ?? '', path, config.analysis) } }));
+      if (!wide) onClose();
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+    }} />;
+  const sidebar = (onClose?: () => void) => <Sidebar {...{ chats, problem, onClose, markOf }} current={page === 'chat' ? current : ''}
+    name={user.display_name || user.email || 'Account'} onOpen={open} onNew={startNew} onProfile={openProfile}
     onRename={(id, title) => change(renameChat(id, title))}
     onDelete={async id => { if (await change(deleteChat(id)) && id === shown.current) startNew(); }} />;
 
@@ -155,14 +189,21 @@ function Home({ config, user, chats, onChange, onExpired }: {
       {(narrow || chat) && <header className="bar">
         {narrow && <button type="button" className="icon-button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><MenuIcon aria-hidden /></button>}
         {chat && <h1>{nameOf(chat)}</h1>}<span className="spacer" />
+        {chat && <button type="button" className="button small" aria-expanded={filesOpen} aria-controls={filesOpen ? 'files' : undefined}
+          onClick={() => setFilesOpen(!filesOpen)}><FolderOpen aria-hidden />Files</button>}
         {narrow && <button type="button" className="icon-button" aria-label="New chat" onClick={startNew}><SquarePen aria-hidden /></button>}
       </header>}
-      {turns || current === fresh
+      {page === 'profile'
+        ? <Profile {...{ user, approval, onExpired }} onKeys={updateKeys} onBack={backToChat} />
+        : turns || current === fresh
         ? <ChatView key={current} thread={current} turns={turns ?? []} draft={drafts[current] ?? EMPTY}
-            {...{ conversations, config, user, settings, onExpired }} onSettings={setSettings}
+            {...{ conversations, config, user, settings, approval, onExpired }} onSettings={setSettings} onProfile={openProfile}
             onDraft={change => setDrafts(now => ({ ...now, [current]: change(now[current] ?? EMPTY) }))} />
         : <p className="opening note" role="status">Opening the conversation…</p>}
     </main>
+    {chat && filesOpen && (wide
+      ? <aside className="side-files" aria-label="Files">{files(() => setFilesOpen(false))}</aside>
+      : <Drawer side="right" label="Files" onClose={() => setFilesOpen(false)}>{files}</Drawer>)}
     {narrow && menuOpen && <Drawer side="left" label="Menu" onClose={() => setMenuOpen(false)}>{sidebar}</Drawer>}
   </div>;
 }

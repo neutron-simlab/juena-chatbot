@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowUp, Check, ChevronDown, FileCode, FileText, Plus, Square, TriangleAlert, X } from 'lucide-react';
 import type { Config, Option, Settings, Uploads } from './api';
+import { useMentions } from './Mentions';
 import { Menu, placeAt } from './ui';
 
 export type Draft = { text: string; files: File[] };
@@ -53,10 +54,11 @@ function ModelPicker({ config, settings, onChange }: { config: Config; settings:
  *
  * `state`: "ready" for a question; "preparing" while a correction cannot be
  * taken yet; "running"; "stopping" until JüNA confirms the stop.
+ * `thread` is missing while JüNA does not know the conversation.
  */
-export function Composer({ config, settings, draft, state, isNew, onSettings, onDraft, onSend, onStop }: {
-  config: Config; settings: Settings; draft: Draft; state: 'ready' | 'preparing' | 'running' | 'stopping'; isNew: boolean;
-  onSettings: (settings: Settings) => void; onDraft: (draft: Draft) => void; onSend: () => void; onStop: () => void;
+export function Composer({ thread, config, settings, draft, state, isNew, onSettings, onDraft, onSend, onStop, onExpired }: {
+  thread?: string; config: Config; settings: Settings; draft: Draft; state: 'ready' | 'preparing' | 'running' | 'stopping'; isNew: boolean;
+  onSettings: (settings: Settings) => void; onDraft: (draft: Draft) => void; onSend: () => void; onStop: () => void; onExpired: () => void;
 }) {
   const [over, setOver] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -67,6 +69,7 @@ export function Composer({ config, settings, draft, state, isNew, onSettings, on
   const { uploads, max_message_chars: limit } = config;
 
   const refusal = text.length > limit ? `Your message has ${text.length.toLocaleString('en')} characters. The limit is ${limit.toLocaleString('en')}.` : uploadProblem(files, uploads);
+  const mentions = useMentions({ enabled: config.analysis && !live, thread, field, text, onText: text => onDraft({ text, files }), onExpired });
   const blocked = !text.trim() || !!refusal || state === 'preparing' || state === 'stopping';
 
   const pick = (endings: string[]) => {
@@ -94,7 +97,7 @@ export function Composer({ config, settings, draft, state, isNew, onSettings, on
   }, [text]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.shiftKey) return;
+    if (mentions.onKeyDown(event) || event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
     // Enter also confirms a word in Japanese, Chinese or Korean input. Do not
     // send then; Safari reports that only through the old keyCode.
@@ -115,6 +118,7 @@ export function Composer({ config, settings, draft, state, isNew, onSettings, on
         </li>)}
       </ul>}
       <input ref={picker} type="file" multiple hidden onChange={event => { attach(event.target.files); event.target.value = ''; }} />
+      {mentions.list}
       <div className="composer-line">
         <Menu label="Add a file" icon={<Plus aria-hidden />} className="round add" align="start" disabled={live} items={[
           { label: 'Add files or code', hint: 'Data, scripts and TIFF images', icon: <FileCode aria-hidden />, onSelect: () => pick([...uploads.text_suffixes, ...uploads.binary_suffixes.filter(item => item !== '.pdf')]) },
@@ -122,7 +126,8 @@ export function Composer({ config, settings, draft, state, isNew, onSettings, on
         ]} />
         <label className="hidden" htmlFor="message">{live ? 'Guide JüNA while it works' : 'Message'}</label>
         <textarea id="message" ref={field} rows={1} value={text} onKeyDown={onKeyDown} placeholder={live ? 'Guide JüNA' : 'Ask JüNA'}
-          onChange={event => onDraft({ text: event.target.value, files })} />
+          {...mentions.field} onSelect={event => mentions.follow(event.currentTarget)} onBlur={mentions.close}
+          onChange={event => { onDraft({ text: event.target.value, files }); mentions.follow(event.target); }} />
         {live
           ? <button type="button" className="button stop" disabled={state === 'stopping'} onClick={onStop}><Square aria-hidden />{state === 'stopping' ? 'Stopping…' : 'Stop'}</button>
           : <ModelPicker {...{ config, settings }} onChange={onSettings} />}

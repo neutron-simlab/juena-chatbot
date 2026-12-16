@@ -46,8 +46,8 @@ async def ui_config() -> dict:
 
     Returns:
         How to sign in, the address of the Streamlit page, the models and
-        thinking levels with their defaults, the suggestions for an empty chat
-        and the upload limits.
+        thinking levels with their defaults, the suggestions for an empty chat,
+        the upload limits, and whether code runs in a sandbox.
     """
     models = get_available_models("blablador")
     default_model = get_default_model("blablador")
@@ -65,6 +65,7 @@ async def ui_config() -> dict:
             if global_config.SANDBOX_ENABLED or not starter.requires_sandbox
         ],
         "max_message_chars": CHAT_INPUT_MAX_CHARS,
+        "analysis": global_config.SANDBOX_ENABLED,
         "uploads": {
             "text_suffixes": sorted(UPLOAD_POLICY.text_suffixes),
             "binary_suffixes": sorted(UPLOAD_POLICY.binary_suffixes),

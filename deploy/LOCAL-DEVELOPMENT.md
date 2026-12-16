@@ -118,10 +118,9 @@ Press **Ctrl+C** to stop watching logs; JüNA keeps running.
 
 ## The new React page
 
-A new page is being built next to the Streamlit one, in `frontend/`. You can chat
-in both. Editing files and saving keys still happen in Streamlit. `./juena up`
-builds the new page into the image and serves it at
-**<http://localhost:8080/next/>**.
+A new page is being built next to the Streamlit one, in `frontend/`. Chatting,
+files and your profile work in both. `./juena up` builds the new page into the
+image and serves it at **<http://localhost:8080/next/>**.
 
 To change the page and see each edit at once, run it outside Docker. This needs
 Node.js 24. The address below tells the API where your browser finds the page;
