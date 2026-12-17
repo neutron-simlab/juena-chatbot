@@ -21,6 +21,9 @@ async function withFiles(page: Page) {
 test('the files of a conversation can be browsed, read, saved and named in a message', async ({ page }) => {
   const files = await withFiles(page);
   await files.getByRole('button', { name: 'workspace' }).click();
+  await files.getByRole('button', { name: '.scratch' }).click();
+  await expect(files.getByText('JüNA deletes its helper scripts after each answer.')).toBeVisible();
+  await files.getByRole('button', { name: 'workspace' }).click();
   await files.getByRole('button', { name: 'uploads' }).click();
   const crumbs = files.getByRole('navigation', { name: 'Folder' }).getByRole('button');
   await expect(crumbs).toHaveText(['All files', 'workspace', 'uploads']);

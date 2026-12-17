@@ -125,7 +125,9 @@ export function Files({ thread, exists, live, onAsk, onClose, onExpired }: {
           </ol></nav>
           {folder.startsWith('/findings') && <p className="note">What specialists noted along the way. These are not checked results of running code.</p>}
           {!entries ? <p className="note" role="status">Loading…</p>
-            : !entries.length ? <p className="note">This folder is empty.</p>
+            : !entries.length ? <p className="note">{folder === '/workspace/.scratch'
+                ? 'This folder is empty. JüNA deletes its helper scripts after each answer. The files it keeps for you are in workspace/outputs.'
+                : 'This folder is empty.'}</p>
             : <ul className="entries">{entries.map(entry => <li key={entry.path}>
                 <button type="button" onClick={() => entry.is_dir ? openFolder(entry.path) : go(() => setPath(entry.path))}>
                   {iconFor(entry)}<span>{nameOf(entry.path)}</span>

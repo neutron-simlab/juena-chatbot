@@ -16,7 +16,7 @@ export function mentionFor(path: string): string | null {
 
 /** What "Ask about this file" adds to the message: the @ name when analysis can use it, else the path. */
 export function askAbout(draft: string, path: string, analysis: boolean) {
-  const name = analysis && mentionFor(path) || `\`${path}\``;
+  const name = analysis && canBeNamed(path) ? mentionFor(path) : `\`${path}\``;
   return draft.trim() ? `${draft.trimEnd()} ${name} ` : `Please look at ${name}: `;
 }
 

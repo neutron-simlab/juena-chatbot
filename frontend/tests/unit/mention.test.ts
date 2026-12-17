@@ -23,6 +23,8 @@ describe('Ask about this file', () => {
   test('joins what is already typed', () => expect(askAbout('Compare  ', '/workspace/uploads/scan.csv', true)).toBe('Compare @scan.csv '));
   test('names the path when no analysis can take the file', () =>
     expect(askAbout('', '/workspace/uploads/scan.csv', false)).toBe('Please look at `/workspace/uploads/scan.csv`: '));
+  test('names the path of a hidden file, which analysis does not accept', () =>
+    expect(askAbout('', '/workspace/.scratch/fit.py', true)).toBe('Please look at `/workspace/.scratch/fit.py`: '));
   test('names the path of a file outside the workspace', () =>
     expect(askAbout('', '/findings/report.md', true)).toBe('Please look at `/findings/report.md`: '));
 });
