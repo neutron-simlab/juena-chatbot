@@ -6,13 +6,13 @@ from typing import Any
 
 from deepagents.middleware.subagents import CompiledSubAgent
 from langchain.agents import create_agent
-from langchain.agents.middleware import ToolCallLimitMiddleware
 from juena.agents.personal_tools import PersonalToolsMiddleware
 from langchain.agents.structured_output import ToolStrategy
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from juena_core.agents.ask_user import build_ask_user_tool
-from juena.agents.levels import SPECIALIST_LEVELS
+from juena.agents.levels import NEUTRON_LEVELS
+from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
 from juena_core.agents.specialist_runtime import (
     UNATTENDED_NOTICE,
     build_specialist_backend,
@@ -46,6 +46,26 @@ NEUTRON_RESEARCH_SPECIALIST_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_HZDR.v
 NEUTRON_RESEARCH_SPECIALIST_BACKUP_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_JUWELS.value
 
 
+_INTERACTIVE_WEB_POLICY = (
+    "Start with the physics and the supplied evidence. For an established principle, qualitative "
+    "comparison or interpretation, explain the mechanism directly without browsing. Identify any "
+    "missing fact that would change the conclusion. Use `tavily_search` when needed for current "
+    "information, instrument specifications, tabulated data, publications, a requested citation or "
+    "a material uncertainty. When the source URL is supplied, go directly to that page. Start with "
+    "one focused query and use the returned `content` excerpts when sufficient. After each round, "
+    "identify the specific gap that remains. Stop after two rounds without new relevant evidence, "
+    "even if other pages exist. Report what remains uncertain in `limitations`. Failing to find "
+    "evidence does not establish absence."
+)
+_BACKGROUND_WEB_POLICY = (
+    "Use `tavily_search` for current, time-sensitive, or externally verifiable claims when it is "
+    "available. Start with one focused query and use the returned `content` excerpts when "
+    "sufficient. Refine only to resolve missing evidence needed for the answer. If a tool reaches "
+    "its limit, do not call it again; finish from the available evidence and state any unresolved "
+    "gaps in `limitations`."
+)
+
+
 def build_neutron_research_prompt(
     *, has_tavily: bool | None, unattended: bool = False
 ) -> str:
@@ -61,6 +81,7 @@ def build_neutron_research_prompt(
     """
 
     prompt = load_markdown("juena.agents.specialists.neutron_research", "AGENT.md")
+    prompt = prompt.replace("{{web_policy}}", _BACKGROUND_WEB_POLICY if unattended else _INTERACTIVE_WEB_POLICY)
     status = (
         "Tavily web search is available for current facts and external evidence. "
         "Search returns excerpts; tavily_extract reads a selected page when more context is needed."
@@ -105,7 +126,10 @@ def build_neutron_research_specialist(
     # Streaming and max_retries=0: see MODEL_MAX_RETRIES in juena_core.agents.specialist_runtime.
     model_settings = {
         "provider": NEUTRON_RESEARCH_SPECIALIST_PROVIDER,
-        "temperature": 0.0,
+        # At 0 this model sometimes writes one line over and over until
+        # max_tokens ends the turn, so the run has no report. DeepSeek
+        # recommends 1.0; 0.6 stops the loops too and varies less.
+        "temperature": 0.6,
         "max_tokens": 32_768,
         "streaming": True,
         "max_retries": 0,
@@ -124,15 +148,12 @@ def build_neutron_research_specialist(
         specialist_name=NEUTRON_RESEARCH_SPECIALIST_NAME,
         unattended=unattended,
         # Background jobs keep their own budget; levels are per message.
-        levels=None if unattended else SPECIALIST_LEVELS,
+        levels=None if unattended else NEUTRON_LEVELS,
     )
     if tavily_tool is not None:
         middleware = [PersonalToolsMiddleware("tavily", ("tavily_search", "tavily_extract")), *middleware]
         if not unattended:
-            middleware.extend([
-                ToolCallLimitMiddleware(tool_name="tavily_search", run_limit=20),
-                ToolCallLimitMiddleware(tool_name="tavily_extract", run_limit=6),
-            ])
+            middleware.append(NeutronWebMiddleware())
     runnable = create_agent(
         model=model,
         tools=specialist_tools,

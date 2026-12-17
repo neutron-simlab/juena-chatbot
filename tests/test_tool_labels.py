@@ -1,7 +1,7 @@
 """How JüNA's own tools read in the activity log."""
 
 from juena_core.schema.agents import SpecialistReport
-from juena_core.server.streaming.tool_labels import describe_tool_call
+from juena_core.server.streaming.tool_labels import DEFAULT_TOOL_LABELS, describe_tool_call
 from langchain.agents.structured_output import ToolStrategy
 
 from juena.server.tool_labels import JUENA_TOOL_LABELS
@@ -17,6 +17,7 @@ def test_every_label_names_a_tool_juena_builds() -> None:
     built.update(("tavily_search", "tavily_extract"))
     built.add(analyze_tiff.name)
     built.update(spec.name for spec in ToolStrategy(SpecialistReport).schema_specs)
+    built.update(DEFAULT_TOOL_LABELS)  # core's own tools, which a label here may reword
 
     assert set(JUENA_TOOL_LABELS) <= built
 
@@ -36,5 +37,10 @@ def test_juena_tools_read_as_actions() -> None:
     ) == "Start background research with the neutron research specialist: “Find the flux”"
     assert line("tavily_search", query="FRM II") == "Search the web: “FRM II”"
     assert line("tavily_extract", url="https://example.org") == "Read a web page: “https://example.org”"
+    asked = "Ask the neutron research specialist: “Why is it broad?”"
+    for tag in ("", "[physics] ", "[source] "):
+        assert line(
+            "task", subagent_type="neutron-research-specialist", description=f"{tag}Why is it broad?"
+        ) == asked
     assert line("SpecialistReport", status="completed", finding="…") == "Report the findings"
     assert line("SpecialistReport", status="blocked", finding="…") == "Report that the work is blocked"

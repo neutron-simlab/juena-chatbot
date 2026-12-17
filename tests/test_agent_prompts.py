@@ -422,3 +422,13 @@ def test_the_supervisor_owns_whether_a_finding_gets_written() -> None:
     assert "but never write to it" in prompt
     assert "reconcile them rather than delegating a third time" in prompt
     assert "you still cannot search repositories or run code" in prompt
+
+
+def test_neutron_physics_first_and_stopping_rules_apply_only_in_chat():
+    interactive = build_neutron_research_prompt(has_tavily=None)
+    background = build_neutron_research_prompt(has_tavily=None, unattended=True)
+    assert "explain the mechanism directly without browsing" in interactive
+    assert "Stop after two rounds" in interactive
+    assert "Stop after two rounds" not in background
+    assert "externally verifiable claims" in background
+    assert "{{web_policy}}" not in interactive + background
