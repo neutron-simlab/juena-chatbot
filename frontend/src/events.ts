@@ -32,6 +32,8 @@ export type Message = {
     run_status?: string;
     artifacts?: Artifact[];
   };
+  /** `unchecked`: the server found no web page or user file behind this answer. */
+  response_metadata?: { unchecked?: boolean };
 };
 
 export type StreamEvent =

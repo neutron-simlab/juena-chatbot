@@ -79,18 +79,23 @@ def _specialist(monkeypatch, model, **kwargs):
     )
 
 
-async def _chat(monkeypatch, supervisor, specialist, questions=("First?", "Second?")) -> dict[str, Any]:
-    """Run the questions in one chat and return the supervisor's final state."""
+def _supervisor(monkeypatch, supervisor, specialist, extra=()):
+    """Build the real supervisor around the neutron specialist, both with scripted models."""
     store = InMemoryStore()
     middleware = build_supervisor_middleware(
         backend=build_supervisor_backend(store), summarizer_model=supervisor, fallback_models=[],
-        subagents=[_specialist(monkeypatch, specialist)],
+        subagents=[_specialist(monkeypatch, specialist)], extra=extra,
     )
-    graph = create_agent(
+    return create_agent(
         model=supervisor, tools=[], context_schema=RuntimeModelContext, checkpointer=InMemorySaver(), store=store,
         # It would replace the scripted supervisor model by a real one.
         middleware=[m for m in middleware if not isinstance(m, RuntimeModelMiddleware)],
     )
+
+
+async def _chat(monkeypatch, supervisor, specialist, questions=("First?", "Second?")) -> dict[str, Any]:
+    """Run the questions in one chat and return the supervisor's final state."""
+    graph = _supervisor(monkeypatch, supervisor, specialist)
     thread = str(uuid4())
     context = RuntimeModelContext(provider="blablador", model="fake", user_id=USER, thread_id=thread, level="balanced")
     config = {"configurable": {"thread_id": thread, "user_id": USER}}

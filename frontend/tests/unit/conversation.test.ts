@@ -50,6 +50,13 @@ test('text written before a tool is used stays above the rest of the answer', ()
   expect(answerOf(turn)).toBe('Let me look.\n\nFound it!');
 });
 
+test('an unchecked answer is marked, live and after a reload', () => {
+  const message: Message = { type: 'ai', id: '1', content: 'Down.', custom_data: {}, response_metadata: { unchecked: true } };
+  expect(play([], ask('…'), { type: 'message', content: message })[0].unchecked).toBe(true);
+  expect(turnsFrom([{ type: 'human', id: '0', content: '…', custom_data: {} }, message])[0].unchecked).toBe(true);
+  expect(play([], ask('…'), { type: 'message', content: { ...message, response_metadata: {} } })[0].unchecked).toBeFalsy();
+});
+
 test('a stopped answer is not an error', () => {
   const turn = play([], ask('…'), ...stop.events)[0];
   expect(turn).toMatchObject({ state: 'cancelled', error: undefined });

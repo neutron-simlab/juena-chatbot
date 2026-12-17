@@ -15,6 +15,7 @@ from juena_core.agents.ask_user import build_ask_user_tool
 from juena.agents.levels import NEUTRON_LEVELS
 from juena.agents.specialists.neutron_research.notes import NeutronNotesMiddleware, NotesBackend
 from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
+from juena.agents.unchecked import NoSourceMiddleware
 from juena_core.agents.backends import FINDINGS_PREFIX
 from juena_core.agents.specialist_runtime import (
     UNATTENDED_NOTICE,
@@ -166,6 +167,7 @@ def build_neutron_research_specialist(
         # Background jobs keep their own budget; levels are per message.
         levels=None if unattended else NEUTRON_LEVELS,
     )
+    middleware = [NoSourceMiddleware(), *middleware]
     if tavily_tool is not None:
         middleware = [PersonalToolsMiddleware("tavily", ("tavily_search", "tavily_extract")), *middleware]
         if not unattended:

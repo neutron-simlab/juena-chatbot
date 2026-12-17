@@ -57,6 +57,7 @@ svg.lucide { inline-size: 1.125rem; block-size: 1.125rem; flex: none; stroke-wid
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .row.end { justify-content: end; }
 .note { color: var(--quiet); font-size: var(--small); display: flex; align-items: center; gap: 0.375rem; }
+.caution { text-align: start; svg { color: var(--yours-edge); } }
 @media (prefers-reduced-motion: no-preference) {
   .spin { animation: spin 1s linear infinite; }
   .thread, .drawer-scroller { scroll-behavior: smooth; }

@@ -57,9 +57,11 @@ export function Chat({ thread, turns, conversations, config, user, settings, dra
     else if (send(text, draft.files)) onDraft(() => EMPTY);
   };
 
-  const composer = <Composer {...{ config, settings, draft, onSettings, onSend, onExpired }} thread={known ? thread : undefined} isNew={!turns.length} onDraft={draft => onDraft(() => draft)}
+  const noWebSearch = !user.credentials.tavily.available && <p className="note caution"><TriangleAlert aria-hidden /><span>
+    Web search is off. Answers about neutron science come from memory and can be wrong. <button type="button" className="link" onClick={onProfile}>Add a Tavily key</button></span></p>;
+  const composer = <>{noWebSearch}<Composer {...{ config, settings, draft, onSettings, onSend, onExpired }} thread={known ? thread : undefined} isNew={!turns.length} onDraft={draft => onDraft(() => draft)}
     state={!live ? 'ready' : last!.state === 'running' ? 'running' : last!.state === 'preparing' ? 'preparing' : 'stopping'}
-    onStop={() => void attempt(conversations.stop(thread))} />;
+    onStop={() => void attempt(conversations.stop(thread))} /></>;
   const refusal = problem && <p className="problem" role="alert"><TriangleAlert aria-hidden />{problem}</p>;
   const connect = <div className="connect">
     <p>Connect Blablador to start chatting. It provides JüNA’s AI models, and you only do this once.</p>

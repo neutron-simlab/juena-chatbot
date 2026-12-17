@@ -110,6 +110,7 @@ function TurnView({ turn, onAnswer, onRetry, onReuse }: { turn: Turn } & Actions
       <h2 className="hidden">JüNA answered</h2>
       <RichText text={answer} stillWriting={isLive(turn)} />
     </div>}
+    {turn.unchecked && answer && !isLive(turn) && <p className="note caution"><TriangleAlert aria-hidden />Not checked on the web. Verify values and papers before you use them.</p>}
     <Artifacts items={turn.artifacts} />
     {turn.state === 'cancelled' && <p className="note">{answer ? 'Stopped. This answer is not complete.' : 'You stopped this answer.'}</p>}
     {turn.error && <div className="problem" role="alert"><TriangleAlert aria-hidden /><p>{turn.error}</p>
