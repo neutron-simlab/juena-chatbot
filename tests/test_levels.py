@@ -9,6 +9,7 @@ from typing import Any, get_args
 from unittest.mock import AsyncMock
 
 import pytest
+from deepagents.backends import CompositeBackend, StateBackend
 from langchain_core.runnables import RunnableLambda
 
 import app.composer as composer
@@ -41,7 +42,7 @@ def test_balanced_is_bounded_and_deep_keeps_todays_ceiling() -> None:
 def _captured_levels(monkeypatch, module, build) -> Any:
     captured: dict[str, Any] = {}
     monkeypatch.setattr(module, "build_chat_model", lambda **kwargs: object())
-    monkeypatch.setattr(module, "build_specialist_backend", lambda **kwargs: object())
+    monkeypatch.setattr(module, "build_specialist_backend", lambda **kwargs: CompositeBackend(StateBackend(), {}))
     monkeypatch.setattr(
         module, "build_specialist_middleware",
         lambda **kwargs: captured.update(kwargs) or [object()],
@@ -253,12 +254,14 @@ async def test_each_kind_of_neutron_question_gets_its_own_searches(monkeypatch, 
     # The page read has its own allowance, so a found source can still be opened.
     assert "tavily_extract" in offered[4]
     if prefix == PHYSICS_ONLY:
-        assert offered[0] == {"ask_user", "read_file", "tavily_search", "tavily_extract", "SpecialistReport"}
+        assert offered[0] == {
+            "ask_user", "read_file", "write_file", "tavily_search", "tavily_extract", "SpecialistReport",
+        }
     assert "Finding: Limited evidence" in result["messages"][-1].content
 
 
 @pytest.mark.asyncio
-async def test_a_spent_web_allowance_leaves_three_local_steps_and_then_the_report(monkeypatch):
+async def test_a_spent_web_allowance_leaves_three_local_steps_and_then_notes_and_report(monkeypatch):
     """Enough to search a saved page, read it and write it up, but no endless listing."""
     web = [*(("tavily_search", {"query": str(i)}) for i in range(3)),
            *(("tavily_extract", {"url": f"https://{i}.org"}) for i in range(2))]
@@ -272,7 +275,9 @@ async def test_a_spent_web_allowance_leaves_three_local_steps_and_then_the_repor
     await graph.ainvoke({"messages": [("user", "Find it.")]}, context=_neutron_context("balanced"))
 
     assert len(ran) == 5
-    assert offered[1:] == [{"grep", "read_file", "write_file", "edit_file", "SpecialistReport"}] * 3 + [{"SpecialistReport"}]
+    assert offered[1:] == [{"grep", "read_file", "write_file", "edit_file", "SpecialistReport"}] * 3 + [
+        {"write_file", "SpecialistReport"},
+    ]
 
 
 @pytest.mark.asyncio

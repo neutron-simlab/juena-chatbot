@@ -28,6 +28,12 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
     ),
 }
 
+WRITE_NOTES_DESCRIPTION = (
+    "Write `/findings/neutron-research.md`, your notes for the next question, in the same "
+    "step as the report. This replaces the whole file, so give its complete new text. Create "
+    "another `/findings/<topic>.md` only when the objective asks for one."
+)
+
 
 def build_tools(tavily_tool: Any | None) -> list[Any]:
     """Expose Tavily only when configured.

@@ -339,7 +339,7 @@ def test_supervisor_is_told_a_specialist_cannot_see_earlier_delegations() -> Non
     ("package", "filename"),
     [
         ("juena.agents.specialists.software", "AGENT.md"),
-        ("juena.agents.specialists.neutron_research", "AGENT.md"),
+        ("juena.agents.specialists.neutron_research", "FINDINGS.md"),
     ],
 )
 def test_both_specialists_are_told_to_use_the_shared_findings_channel(
@@ -361,7 +361,7 @@ def test_both_specialists_are_told_to_use_the_shared_findings_channel(
     ("package", "filename"),
     [
         ("juena.agents.specialists.software", "AGENT.md"),
-        ("juena.agents.specialists.neutron_research", "AGENT.md"),
+        ("juena.agents.specialists.neutron_research", "FINDINGS.md"),
     ],
 )
 def test_writing_a_finding_is_triggered_by_the_objective_not_by_judgement(
@@ -432,3 +432,17 @@ def test_neutron_physics_first_and_stopping_rules_apply_only_in_chat():
     assert "Stop after two rounds" not in background
     assert "externally verifiable claims" in background
     assert "{{web_policy}}" not in interactive + background
+
+
+def test_the_neutron_specialist_keeps_notes_in_chat_but_not_in_the_background():
+    """A background job runs beside the chat and would replace notes written meanwhile."""
+    interactive = " ".join(build_neutron_research_prompt(has_tavily=None).split())
+    background = " ".join(build_neutron_research_prompt(has_tavily=None, unattended=True).split())
+    assert "End every task with two calls in the same step" in interactive
+    assert "When the objective does not ask for one, do not write one" not in interactive
+    assert "neutron-research.md" not in background
+    assert "When the objective does not ask for one, do not write one" in background
+    assert "{{findings_policy}}" not in interactive + background
+
+    supervisor = " ".join(load_markdown("juena.agents", "SUPERVISOR.md").split())
+    assert "The neutron research specialist keeps its own notes." in supervisor
