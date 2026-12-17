@@ -34,6 +34,8 @@ from juena_core.sandbox.middleware import SandboxExecutionMiddleware
 from juena_core.sandbox.runtime import build_sandbox_backend, sandbox_enabled
 from juena.sandbox.software import repository_software_prompt
 from juena.tools.detector import analyze_tiff
+from juena.tools.sans import fit_data, inspect_data, plot_data
+from juena.tools.source_research import build_source_tools
 
 SOFTWARE_SPECIALIST_NAME = "software-specialist"
 SOFTWARE_SPECIALIST_DESCRIPTION = (
@@ -43,7 +45,7 @@ SOFTWARE_SPECIALIST_DESCRIPTION = (
     "**It owns every question about JueNA's indexed repositories** -- which ones exist, "
     "what each is for, what is searchable -- including when the question also names "
     "neutron science, because it holds the only tools that can answer it. "
-    "Delegate Python or shell execution, calculations, plots, and generated files here; "
+    "Delegate Python or shell execution, calculations, data fitting, plots, and generated files here; "
     "inspect uploaded detector TIFFs with the TIFF skill, including previews, histograms, "
     "region statistics, and frame comparisons; "
     "when the sandbox is enabled, this specialist can execute them automatically in isolation."
@@ -92,6 +94,16 @@ def build_software_prompt(
             "state when an answer requires external verification."
         )
     )
+    if has_repo_research and not unattended:
+        repo_status += (
+            " For Python definition questions start with one `research_repository` call per "
+            "question. For direct cross-file calls use `verify_call` with the exact caller. "
+            "These tools retrieve from the index and check the indexed revision. Check the "
+            "match and cite the returned paths and line numbers. A matching record suffices "
+            "for that declaration or static call. Do not reopen it. A declaration alone cannot "
+            "establish behavior. Use ordinary retrieval for formulas, documentation or gaps."
+        )
+    can_execute = sandbox_enabled() and not unattended
     execution_status = (
         "Sandboxed Python and shell execution is available. Write generated plots as PNG "
         "files under `/workspace/outputs`. Save reusable scripts and requested result files "
@@ -101,7 +113,7 @@ def build_software_prompt(
         "or print those files. Never attempt package installation or network access. "
         f"One command may run for at most {settings().EXECUTE_TIMEOUT_SECONDS} seconds; "
         "the `execute` tool rejects a larger `timeout`."
-        if sandbox_enabled() and not unattended
+        if can_execute
         else "Sandboxed execution is unavailable. Do not claim to run Python or generate plots."
     )
     capabilities = (
@@ -110,6 +122,8 @@ def build_software_prompt(
         + (f"- {context7_status}\n" if has_context7 is not None else "")
         + f"- {execution_status}\n"
     )
+    if can_execute:
+        capabilities += "\n" + load_markdown("juena.agents.specialists.software", "FITTING.md")
     if not unattended:
         return capabilities
     return f"{capabilities}\n## Running unattended\n\n{UNATTENDED_NOTICE}\n"
@@ -183,8 +197,13 @@ def build_software_specialist(
     )
     if not unattended:
         specialist_tools.append(build_ask_user_tool(SOFTWARE_SPECIALIST_NAME))
+        if has_repo_research:
+            selector = build_chat_model(
+                provider=SOFTWARE_SPECIALIST_PROVIDER, model="alias-fast", max_tokens=1024, max_retries=0
+            )
+            specialist_tools.extend(build_source_tools(repo_manager, vector_index, selector))
     if can_execute:
-        specialist_tools.append(analyze_tiff)
+        specialist_tools.extend([analyze_tiff, inspect_data, plot_data, fit_data])
     middleware = build_specialist_middleware(
         backend=backend,
         summarizer_model=summarizer_model,

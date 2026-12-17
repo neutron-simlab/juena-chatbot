@@ -60,6 +60,7 @@ dev = [
     "imagecodecs==2025.3.30",
     "matplotlib==3.10.8",
     "numpy==2.4.2",
+    "scipy",
     "aiosmtpd>=1.4.6",
 ]
 

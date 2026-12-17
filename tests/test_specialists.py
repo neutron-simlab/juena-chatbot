@@ -129,12 +129,18 @@ def test_software_specialist_owns_fixed_model_and_runtime(
     assert built_models == [
         {**model_settings, "model": software_agent.SOFTWARE_SPECIALIST_MODEL},
         {**model_settings, "model": software_agent.SOFTWARE_SPECIALIST_BACKUP_MODEL},
+        {"provider": software_agent.SOFTWARE_SPECIALIST_PROVIDER, "model": "alias-fast",
+         "max_tokens": 1024, "max_retries": 0},
     ]
     assert created["backend_kwargs"]["repo_cache_root"] == repo_manager.cache_dir
     assert created["agent_kwargs"]["model"] is model
     assert created["agent_kwargs"]["tools"][:len(tools)] == list(tools)
     extra_names = [tool.name for tool in created["agent_kwargs"]["tools"][len(tools):]]
-    assert extra_names == (["ask_user", "analyze_tiff"] if can_execute else ["ask_user"])
+    expected = ["ask_user", "research_repository", "verify_call"]
+    if can_execute:
+        expected.extend(["analyze_tiff", "inspect_data", "plot_data", "fit_data"])
+    assert extra_names == expected
+    assert ("fit_data" in created["agent_kwargs"]["system_prompt"]) is can_execute
     assert created["agent_kwargs"]["middleware"][1:] == middleware
     assert type(created["agent_kwargs"]["middleware"][0]).__name__ == "PersonalToolsMiddleware"
     assert created["agent_kwargs"]["response_format"].schema.__name__ == "SpecialistReport"
