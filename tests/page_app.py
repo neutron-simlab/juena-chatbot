@@ -10,7 +10,7 @@ server, which shows what it received at ``http://127.0.0.1:19625/emails``.
 
 Start it with ``./juena page-test`` (or ``./juena page-test --serve`` to try the
 page by hand). A word in square brackets chooses the answer: ``[formulas]``,
-``[wait 5]``, ``[ask]``, ``[plot]``, ``[delegate]``, ``[files]``, ``[fail]``.
+``[wait 5]``, ``[ask]``, ``[plot]``, ``[delegate]``, ``[memory]``, ``[files]``, ``[fail]``.
 A conversation with the word ``[topic]`` gets a name, the others have no topic yet.
 """
 
@@ -99,6 +99,8 @@ def _reply(messages: list[dict]) -> str | list[dict]:
             "ask": [_call("ask_user", question="Which model, $P(q)$ of a sphere or of a cylinder?", options=["Sphere", "Cylinder"])],
             "plot": [_call("deliver_plot")],
             "delegate": [_call("task", subagent_type="software-specialist", description="Find the sphere model. [report]")],
+            "memory": [_call("task", subagent_type="neutron-research-specialist", description="Up or down? [unsourced]")],
+            "unsourced": [_call("SpecialistReport", status="completed", finding="Down, from memory.")],
         }.get(word)
         if calls:
             return calls

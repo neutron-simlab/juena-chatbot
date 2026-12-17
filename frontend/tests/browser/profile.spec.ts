@@ -92,6 +92,10 @@ test('a key is checked before it is saved, and removing it asks first', async ({
   await expect(page.getByRole('status').filter({ hasText: 'Your Tavily key was checked and saved.' })).toBeVisible();
   await expect(tavily.getByText('Connected')).toBeVisible();
   await expect(field).toBeHidden();
+  await page.getByRole('button', { name: 'Back to chat' }).click();
+  await expect(box(page)).toBeVisible();
+  await expect(page.getByText('Web search is off')).toBeHidden();
+  await page.goBack();
 
   await tavily.getByRole('button', { name: 'Remove key' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Remove key' }).click();

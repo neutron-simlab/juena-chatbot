@@ -34,6 +34,8 @@ export type Turn = {
   ask?: Question;
   /** An old conversation waits for a command approval, which only the Streamlit page offers. */
   needsApproval?: boolean;
+  /** The answer rests on the model's memory, so the page warns about it. */
+  unchecked?: boolean;
   error?: string;
 };
 
@@ -135,6 +137,7 @@ function addMessage(turn: Turn, message: Message): Turn {
     ...turn, busy: false, writing: '',
     texts: at < 0 ? [...turn.texts, piece] : turn.texts.with(at, piece),
     artifacts: addArtifacts(turn.artifacts, message.custom_data.artifacts ?? []),
+    unchecked: turn.unchecked || message.response_metadata?.unchecked,
   };
 }
 

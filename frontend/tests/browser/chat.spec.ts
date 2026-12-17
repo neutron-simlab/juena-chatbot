@@ -22,6 +22,24 @@ test('an answer with many formulas, also after a reload', async ({ page }) => {
   expect(await answer.innerText()).toBe(before);
 });
 
+test('without web search, the message box and the answer say so', async ({ page }) => {
+  await ask(page, '[memory] Does the LCST go up or down?');
+  await ready(page);
+  const note = page.getByText('Not checked on the web. Verify values and papers before you use them.');
+  await expect(note).toBeVisible();
+  await checkAccessibility(page);
+  await page.reload();
+  await expect(note).toBeVisible();
+
+  await send(page, 'A question without research');
+  await ready(page);
+  await expect(answers(page)).toHaveCount(2);
+  await expect(note).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Add a Tavily key' }).click();
+  await expect(page.getByRole('heading', { name: 'My profile' })).toBeFocused();
+});
+
 test('conversations answer at the same time and keep their own text', async ({ page }) => {
   await ask(page, '[wait 4] a long search');
   await expect(page).toHaveURL(/thread=/);
