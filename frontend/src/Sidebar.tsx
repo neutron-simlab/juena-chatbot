@@ -6,8 +6,9 @@ import { Confirm, Menu } from './ui';
 
 const isToday = (time: string) => new Date(time).toDateString() === new Date().toDateString();
 
-/** A conversation nobody named yet is listed under the start of its id, as in Streamlit. */
-export const nameOf = (chat: Chat) => chat.title === 'New Chat' ? `Chat ${chat.thread_id.slice(0, 8)}` : chat.title;
+export const hasName = (chat: Chat) => chat.title !== 'New Chat';
+/** A conversation without a name is listed under the start of its id, as in Streamlit. */
+export const nameOf = (chat: Chat) => hasName(chat) ? chat.title : `Chat ${chat.thread_id.slice(0, 8)}`;
 
 /** What happens in a conversation the user is not looking at. */
 export type Mark = 'running' | 'asks' | 'failed' | 'unread';

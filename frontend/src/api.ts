@@ -93,6 +93,8 @@ export const sendAnnouncement = (subject: string, text: string) => call<Delivery
 
 export const getChats = () => call<Chat[]>('/chats?limit=100');
 export const renameChat = (id: string, title: string) => call(`/chats/${part(id)}`, 'PATCH', { title });
+/** Lets a fast model name a conversation. `named` is false while it has no topic yet, as after a greeting. */
+export const nameChat = (id: string) => call<{ named: boolean }>(`/chats/${part(id)}/name`, 'POST');
 export const deleteChat = (id: string) => call(`/threads/${part(id)}`, 'DELETE');
 export const getMessages = (id: string) => call<{ messages: Message[] }>(`/chats/${part(id)}`).then(chat => chat.messages);
 export const getResearch = (id: string) => call<Research>(`/research?thread_id=${part(id)}`);

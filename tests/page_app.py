@@ -11,6 +11,7 @@ server, which shows what it received at ``http://127.0.0.1:19625/emails``.
 Start it with ``./juena page-test`` (or ``./juena page-test --serve`` to try the
 page by hand). A word in square brackets chooses the answer: ``[formulas]``,
 ``[wait 5]``, ``[ask]``, ``[plot]``, ``[delegate]``, ``[files]``, ``[fail]``.
+A conversation with the word ``[topic]`` gets a name, the others have no topic yet.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ import juena_core.config  # noqa: E402
 from juena.agents import juena_agent  # noqa: E402
 from juena.core.config import Config, _configure_core  # noqa: E402
 from juena.server import blablador_connect, credentials  # noqa: E402
+from juena.server.chat_names import NAMING_MODEL  # noqa: E402
 from juena_core.agents.specialist_outcome import _identity  # noqa: E402
 from juena_core.artifacts import get_artifact_store  # noqa: E402
 from mail_catcher import MailCatcher  # noqa: E402
@@ -115,7 +117,10 @@ async def complete(request: Request):
     body = await request.json()
     if any("[fail]" in str(message["content"]) for message in body["messages"][-1:]):
         return JSONResponse({"error": {"message": "Key refused", "type": "auth"}}, status_code=401)
-    reply = _reply(body["messages"])
+    if body["model"] == NAMING_MODEL:
+        reply = "Size of micelles" if "[topic]" in body["messages"][-1]["content"] else "NONE"
+    else:
+        reply = _reply(body["messages"])
     number = len(body["messages"])
     message = {"role": "assistant", "content": reply} if isinstance(reply, str) else {
         "role": "assistant", "content": None,
