@@ -311,6 +311,13 @@ figure { justify-self: start; max-inline-size: 100%; border: 1px solid var(--lin
   summary { min-block-size: var(--target); align-content: center; color: var(--brand); cursor: pointer; }
   details[open] { flex: 1 1 100%; }
   form { display: grid; gap: 0.25rem; margin-block-start: 0.5rem; label { font-size: var(--small); font-weight: 500; } } }
+.fields { display: grid; gap: 1.25rem; inline-size: 100%; max-inline-size: 34rem; justify-items: start;
+  > div:not(.row) { display: grid; gap: 0.25rem; inline-size: 100%; } :is(div > label, legend) { font-size: var(--small); font-weight: 500; }
+  fieldset { display: grid; gap: 0.5rem; margin: 0; padding: 0; border: 0; min-inline-size: 0; label { display: flex; align-items: center; gap: 0.625rem; min-block-size: var(--target); } } legend { padding: 0; }
+  [type='checkbox'] { flex: none; inline-size: 1.25rem; block-size: 1.25rem; min-block-size: 0; margin: 0; accent-color: var(--brand); }
+  #mail-port { justify-self: start; inline-size: 8rem; }
+  textarea { field-sizing: content; inline-size: 100%; min-block-size: 8lh; max-block-size: 24lh; padding: 0.5rem 0.75rem; border: 1px solid var(--edge); border-radius: 0.5rem; background: var(--page); resize: vertical; }
+  :is(input, textarea):user-invalid { border-color: var(--bad); } }
 .opening { margin: auto; animation: appear 0.2s 0.5s both; }
 @keyframes appear { from { opacity: 0; } }
 

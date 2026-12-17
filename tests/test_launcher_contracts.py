@@ -557,7 +557,7 @@ def _overlay_tags() -> dict[str, str]:
     return tags
 
 
-@pytest.mark.parametrize("command", ["journal", "errors", "security", "users"])
+@pytest.mark.parametrize("command", ["journal", "errors", "security", "users", "admin"])
 def test_log_and_account_commands_are_for_root_only(tmp_path: Path, command: str) -> None:
     env = _journal_launcher(tmp_path, root=False)
     result, commands = _journal_run(tmp_path, env, command)
@@ -657,6 +657,37 @@ def test_users_refuses_anything_but_a_count(tmp_path: Path, limit: str) -> None:
                             env=env, capture_output=True, text=True, check=False)
 
     assert result.returncode != 0
+    assert not (tmp_path / "commands").exists()
+
+
+ACCOUNT = "0b0e7c4e-5a0e-4c57-9f0a-6d1f2f6f3c11"
+
+
+@pytest.mark.parametrize(("arguments", "change"), [
+    ([], None),
+    (["add", ACCOUNT], f"INSERT INTO admins (user_id) VALUES ('{ACCOUNT}') ON CONFLICT DO NOTHING"),
+    (["remove", ACCOUNT], f"DELETE FROM admins WHERE user_id = '{ACCOUNT}'"),
+])
+def test_admin_changes_one_account_and_lists_the_administrators(tmp_path: Path, arguments: list, change: str | None) -> None:
+    env = _users_launcher(tmp_path)
+    result = subprocess.run([str(tmp_path / "juena"), "prod", "admin", *arguments], cwd="/",
+                            env=env, capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0, result.stderr
+    commands = (tmp_path / "commands").read_text()
+    assert "FROM admins JOIN users" in commands
+    assert ("INSERT" in commands or "DELETE" in commands) is bool(change)
+    assert (change or "") in commands
+
+
+@pytest.mark.parametrize("arguments", [["add"], ["add", "ada@example.org"], ["add", f"{ACCOUNT}'; DROP TABLE users; --"],
+                                       ["drop", ACCOUNT], ["add", ACCOUNT, "more"], ["list"]])
+def test_admin_refuses_anything_but_one_account_id(tmp_path: Path, arguments: list) -> None:
+    env = _users_launcher(tmp_path)
+    result = subprocess.run([str(tmp_path / "juena"), "prod", "admin", *arguments], cwd="/",
+                            env=env, capture_output=True, text=True, check=False)
+
+    assert result.returncode != 0 and "usage:" in result.stderr
     assert not (tmp_path / "commands").exists()
 
 

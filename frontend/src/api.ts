@@ -30,8 +30,8 @@ export type Service = 'blablador' | 'tavily' | 'context7';
  */
 export type KeyStatus = { saved: boolean; available: boolean; endpoint: string; validated_at: string | null };
 export type Keys = Record<Service, KeyStatus>;
-/** `chat_ready`: a Blablador key is saved, so questions can be answered. */
-export type User = { email: string | null; display_name: string | null; chat_ready: boolean; credentials: Keys };
+/** `chat_ready`: a Blablador key is saved, so questions can be answered. `is_admin`: may open the administration page. */
+export type User = { email: string | null; display_name: string | null; chat_ready: boolean; is_admin: boolean; credentials: Keys };
 export type Chat = { thread_id: string; title: string; updated_at: string };
 /** What the user picked below the message box. */
 export type Settings = { model: string; level: string };
@@ -77,6 +77,19 @@ export const startApproval = () => call<Approval>(`${KEYS}/blablador/connect`, '
 /** Also saves the key once it is approved. The key itself never reaches the page. */
 export const pollApproval = (user_code: string, cancel = false) =>
   call<{ status: ApprovalStatus }>(`${KEYS}/blablador/connect/poll`, 'POST', { user_code, cancel }).then(answer => answer.status);
+
+/** `alert_recipients`: addresses separated by commas, as the browser's email field writes them. */
+export type MailSettings = {
+  server: string; port: number; sender: string; alert_recipients: string; notify_new_users: boolean; notify_problems: boolean;
+};
+/** `configured`: the settings are saved, not only suggested. `user_count`: how many users an announcement reaches. */
+export type Mail = MailSettings & { configured: boolean; user_count: number };
+/** The addresses that got an email, and the ones that did not. */
+export type Delivery = { sent: string[]; failed: string[] };
+export const getMail = () => call<Mail>('/auth/admin/mail');
+export const saveMail = (settings: MailSettings) => call<Mail>('/auth/admin/mail', 'PUT', settings);
+export const sendTestMail = () => call<Delivery>('/auth/admin/mail/test', 'POST');
+export const sendAnnouncement = (subject: string, text: string) => call<Delivery>('/auth/admin/announcement', 'POST', { subject, text });
 
 export const getChats = () => call<Chat[]>('/chats?limit=100');
 export const renameChat = (id: string, title: string) => call(`/chats/${part(id)}`, 'PATCH', { title });

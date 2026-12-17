@@ -5,7 +5,8 @@ uploads and the page itself. Two things are replaced. A small local program
 answers in Blablador's place, so a test knows every answer in advance. It also
 plays Blablador's key service, approval page included, and checks Tavily keys.
 And the agent gets two extra tools, one that only waits and one that delivers a
-plot, because running real code needs the sandbox.
+plot, because running real code needs the sandbox. Email goes to a local mail
+server, which shows what it received at ``http://127.0.0.1:19625/emails``.
 
 Start it with ``./juena page-test`` (or ``./juena page-test --serve`` to try the
 page by hand). A word in square brackets chooses the answer: ``[formulas]``,
@@ -28,6 +29,7 @@ from juena_core.schema.llm_models import BlabladorModelName
 
 PORT = int(os.getenv("PAGE_TEST_PORT", "19624"))
 MODEL_PORT = PORT + 1
+MAIL_PORT = PORT + 3
 FILES = Path(tempfile.mkdtemp(prefix="juena-page-test-"))
 os.environ.update({
     "ENVIRONMENT": "development",
@@ -62,6 +64,7 @@ from juena.core.config import Config, _configure_core  # noqa: E402
 from juena.server import blablador_connect, credentials  # noqa: E402
 from juena_core.agents.specialist_outcome import _identity  # noqa: E402
 from juena_core.artifacts import get_artifact_store  # noqa: E402
+from mail_catcher import MailCatcher  # noqa: E402
 
 FORMULAS = (Path(__file__).parent / "page_answer.md").read_text(encoding="utf-8")
 blablador = FastAPI()
@@ -179,6 +182,16 @@ async def tavily_usage(request: Request) -> JSONResponse:
     return JSONResponse({"key": {"usage": 0}})
 
 
+mail_server = MailCatcher(FILES, MAIL_PORT)
+
+
+@blablador.get("/emails")
+async def emails() -> list[dict]:
+    """Every email JüNA sent, so a test can read them."""
+    return [{"to": recipients, "subject": message["Subject"], "from": message["From"], "text": message.get_content()}
+            for message, recipients in mail_server.emails]
+
+
 @tool
 async def wait(seconds: int) -> str:
     """Wait, as a long search would."""
@@ -208,6 +221,8 @@ def main() -> None:
     """Start the stand-in, point JüNA to it, and serve JüNA until stopped."""
     model = uvicorn.Server(uvicorn.Config(blablador, host="127.0.0.1", port=MODEL_PORT, log_level="warning"))
     threading.Thread(target=model.run, daemon=True).start()
+    os.environ["SSL_CERT_FILE"] = str(mail_server.certificate)
+    mail_server.start()
 
     # The settings accept only HTTPS addresses, so the stand-in is put in afterwards.
     Config.BLABLADOR_BASE_URL = f"http://127.0.0.1:{MODEL_PORT}"
