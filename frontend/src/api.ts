@@ -113,8 +113,9 @@ export type FileView = {
   writable: boolean; editable: boolean; is_text: boolean; truncated: boolean; revision: string | null;
 };
 const files = (thread: string) => `/threads/${part(thread)}/filesystem`;
+/** Includes names that start with a dot, such as JüNA's own `/workspace/.scratch`. */
 export const listFiles = (thread: string, path: string, offset = 0, signal?: AbortSignal) =>
-  call<Listing>(`${files(thread)}?${new URLSearchParams({ path, offset: String(offset) })}`, 'GET', undefined, signal);
+  call<Listing>(`${files(thread)}?${new URLSearchParams({ path, offset: String(offset), hidden: 'true' })}`, 'GET', undefined, signal);
 export const openFile = (thread: string, path: string) => call<FileView>(`${files(thread)}/file?${new URLSearchParams({ path })}`);
 export const fileAddress = (thread: string, path: string) => `${files(thread)}/download?${new URLSearchParams({ path })}`;
 /** Refused with 409 when the file changed since `revision`. */
