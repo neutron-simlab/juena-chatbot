@@ -157,7 +157,9 @@ class NeutronAnswerMiddleware(AgentMiddleware):
             "comparisons, literature, requested citations across sources, disputed claims "
             "or uncertain facts that need checking. "
             "For a standalone question the description is just the prefix if applicable and "
-            "the verbatim question. Do not expand it into a list of subtasks. "
+            "the verbatim question. Do not expand it into a list of subtasks. For a follow-up "
+            "question add one sentence that says what it refers to. The specialist has its own "
+            "notes from this chat, so do not retype earlier results. "
             "Do not restart a finished search."
         )
         calls = _delegations(request.state["messages"])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from deepagents.backends import CompositeBackend
 from deepagents.middleware.subagents import CompiledSubAgent
 from langchain.agents import create_agent
 from juena.agents.personal_tools import PersonalToolsMiddleware
@@ -12,7 +13,9 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from juena_core.agents.ask_user import build_ask_user_tool
 from juena.agents.levels import NEUTRON_LEVELS
+from juena.agents.specialists.neutron_research.notes import NeutronNotesMiddleware, NotesBackend
 from juena.agents.specialists.neutron_research.web import NeutronWebMiddleware
+from juena_core.agents.backends import FINDINGS_PREFIX
 from juena_core.agents.specialist_runtime import (
     UNATTENDED_NOTICE,
     build_specialist_backend,
@@ -21,6 +24,7 @@ from juena_core.agents.specialist_runtime import (
 )
 from juena.agents.specialists.neutron_research.tools import (
     FILESYSTEM_TOOL_DESCRIPTIONS,
+    WRITE_NOTES_DESCRIPTION,
     build_tools,
 )
 from juena_core.llms_providers import build_chat_model, same_model
@@ -82,6 +86,10 @@ def build_neutron_research_prompt(
 
     prompt = load_markdown("juena.agents.specialists.neutron_research", "AGENT.md")
     prompt = prompt.replace("{{web_policy}}", _BACKGROUND_WEB_POLICY if unattended else _INTERACTIVE_WEB_POLICY)
+    # A background job runs beside the chat, so it must not rewrite the chat's notes.
+    prompt = prompt.replace("{{findings_policy}}", load_markdown(
+        "juena.agents.specialists.neutron_research", "FINDINGS.md" if unattended else "NOTES.md",
+    ).strip())
     status = (
         "Tavily web search is available for current facts and external evidence. "
         "Search returns excerpts; tavily_extract reads a selected page when more context is needed."
@@ -123,6 +131,14 @@ def build_neutron_research_specialist(
     """
 
     backend = build_specialist_backend()
+    descriptions = FILESYSTEM_TOOL_DESCRIPTIONS
+    if not unattended:
+        backend = CompositeBackend(
+            default=backend.default,
+            routes={**backend.routes, FINDINGS_PREFIX: NotesBackend()},
+            artifacts_root=backend.artifacts_root,
+        )
+        descriptions = {**descriptions, "write_file": WRITE_NOTES_DESCRIPTION}
     # Streaming and max_retries=0: see MODEL_MAX_RETRIES in juena_core.agents.specialist_runtime.
     model_settings = {
         "provider": NEUTRON_RESEARCH_SPECIALIST_PROVIDER,
@@ -144,7 +160,7 @@ def build_neutron_research_specialist(
         summarizer_model=summarizer_model,
         # A fallback that calls the same model would fail the same way.
         fallback_models=[m for m in (backup, *fallback_models) if not same_model(m, model)],
-        filesystem_tool_descriptions=FILESYSTEM_TOOL_DESCRIPTIONS,
+        filesystem_tool_descriptions=descriptions,
         specialist_name=NEUTRON_RESEARCH_SPECIALIST_NAME,
         unattended=unattended,
         # Background jobs keep their own budget; levels are per message.
@@ -154,6 +170,9 @@ def build_neutron_research_specialist(
         middleware = [PersonalToolsMiddleware("tavily", ("tavily_search", "tavily_extract")), *middleware]
         if not unattended:
             middleware.append(NeutronWebMiddleware())
+    if not unattended:
+        # After the web limits, which read the objective as the last message.
+        middleware.append(NeutronNotesMiddleware())
     runnable = create_agent(
         model=model,
         tools=specialist_tools,

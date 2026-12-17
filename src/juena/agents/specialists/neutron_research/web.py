@@ -18,9 +18,9 @@ _LIMITS = {
 # The supervisor can mistake "I know this" for "this needs no source", so a
 # physics question keeps enough web access to check its decisive fact.
 _PHYSICS_LIMITS = {"tavily_search": 1, "tavily_extract": 1}
-_PHYSICS_TOOLS = {"ask_user", "read_file", *_PHYSICS_LIMITS}
+_PHYSICS_TOOLS = {"ask_user", "read_file", "write_file", *_PHYSICS_LIMITS}
 # What is left to do once the web is spent: search and read a saved page, and
-# write required findings. With every tool still open, the model sometimes kept
+# write the notes. With every tool still open, the model sometimes kept
 # calling ls and grep without a purpose, because it must always call a tool.
 _LOCAL_TOOLS = {"grep", "read_file", "write_file", "edit_file"}
 _LOCAL_ROUNDS = 3
@@ -56,14 +56,14 @@ _NOTES = {
 _WEB_NAMES = {"tavily_search": "web searches", "tavily_extract": "page reads"}
 _ONE_SPENT = (
     "Web allowance left for this task: {left}. Use it only to close a gap that "
-    "matters for the answer. Otherwise write the SpecialistReport now."
+    "matters for the answer. Otherwise write your notes and the SpecialistReport now."
 )
 _WEB_SPENT = (
     "Your web searches and page reads for this task are used up, and no tool can search "
-    "again. Do not plan another search. Write the SpecialistReport now from the evidence "
-    "above, with the actual result in `finding`, the sources in `evidence` and every open "
-    "gap in `limitations`. Use a local tool first only to read a page that was saved to a "
-    "file, or to write findings the objective asks for."
+    "again. Do not plan another search. Write your notes and the SpecialistReport now, in one "
+    "step, from the evidence above. Put the actual result in `finding`, the sources in "
+    "`evidence` and every open gap in `limitations`. Use a local tool first only to read a "
+    "page that was saved to a file."
 )
 # Keep the existing ceiling for API clients that send no thinking level.
 _UNLEVELLED = {"tavily_search": 20, "tavily_extract": 6}
@@ -136,7 +136,8 @@ class NeutronWebMiddleware(AgentMiddleware):
         messages = request.messages
         if not any(remaining.values()):
             rounds_left = _LOCAL_ROUNDS - request.state.get("local_rounds", 0)
-            tools = [t for t in tools if t.name in _LOCAL_TOOLS] if rounds_left > 0 else []
+            allowed = _LOCAL_TOOLS if rounds_left > 0 else {"write_file"}
+            tools = [t for t in tools if t.name in allowed]
             messages = [*messages, HumanMessage(content=_WEB_SPENT)]
         elif not all(remaining.values()):
             left = " and ".join(f"{count} {_WEB_NAMES[name]}" for name, count in remaining.items())
