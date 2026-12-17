@@ -71,6 +71,10 @@ data/
 # benchmarks
 benchmarks/
 
+# Evaluation questions and results. judge.md and software-repos.jsonl stay
+# tracked, because `juena eval-serve`, `juena eval-run` and a test read them.
+/eval/
+
 # Docs -- internal development notes and deployment plans. Deliberately not
 # tracked: they carry infrastructure detail that stays inside the institute.
 DOCS/
