@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Menu as MenuIcon, PanelLeftOpen, SquarePen } from 'lucide-react';
 import { Admin } from './Admin';
-import { ApiError, deleteChat, getChats, getConfig, getUser, isSignedOut, reasonFor, renameChat, type Chat, type Config, type Keys, type Settings, type User } from './api';
+import { ApiError, deleteChat, getChats, getConfig, getUser, isSignedOut, nameChat, reasonFor, renameChat, type Chat, type Config, type Keys, type Settings, type User } from './api';
 import { useApproval } from './Blablador';
 import { Chat as ChatView, prepareThread } from './Chat';
 import { EMPTY, type Draft } from './Composer';
@@ -11,7 +11,7 @@ import { askAbout } from './mention';
 import { Profile } from './Profile';
 import { remember, remembered } from './remember';
 import { Front, SignIn } from './SignIn';
-import { nameOf, Sidebar, type Mark } from './Sidebar';
+import { hasName, nameOf, Sidebar, type Mark } from './Sidebar';
 import { Drawer, useNarrow, useWide } from './ui';
 import { useConversations } from './useConversations';
 
@@ -106,7 +106,12 @@ function Home({ config, user, chats, onChange, onExpired }: {
       if (thread === shown.current && pageInAddress() === 'chat') history.replaceState(null, '', addressOf(thread));
       void listChats().catch(() => {}); // the answer is more important than the list
     },
-    onEnded: thread => { if (thread !== shown.current) setUnread(now => [...now, thread]); },
+    onEnded: thread => {
+      if (thread !== shown.current) setUnread(now => [...now, thread]);
+      if (chats.some(chat => chat.thread_id === thread && hasName(chat))) return;
+      // Without a name the list still works, so a failure here is not worth a message.
+      nameChat(thread).then(({ named }) => named ? listChats() : undefined).catch(() => {});
+    },
   });
 
   const change = async (request: Promise<unknown>) => {

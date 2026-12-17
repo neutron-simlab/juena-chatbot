@@ -574,7 +574,7 @@ cmd_test_integration() { ## Run the Postgres-backed tests against a fresh test d
     cmd_postgres_up
     ensure_test_database
     JUENA_TEST_DATABASE_URL="$TEST_DATABASE_URL" \
-        uv run --extra dev pytest tests/test_postgres_integration.py tests/test_admin_email.py -q "$@"
+        uv run --extra dev pytest tests/test_postgres_integration.py tests/test_admin_email.py tests/test_chat_names.py -q "$@"
 }
 
 cmd_page_test() { ## Run the React page's tests in a real browser; --serve only starts the test server

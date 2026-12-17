@@ -44,6 +44,29 @@ test('conversations answer at the same time and keep their own text', async ({ p
   await expect(box(page)).toHaveValue('not sent yet');
 });
 
+test('a conversation gets a name once it has a topic, and keeps the one the user gives it', async ({ page }) => {
+  const sidebar = page.getByRole('navigation', { name: 'Conversations' });
+  const asked: string[] = [];
+  page.on('request', request => { if (request.url().endsWith('/name')) asked.push(request.url()); });
+  const answered = page.waitForResponse(response => response.url().endsWith('/name'));
+  await ask(page, 'hi');
+  expect(await (await answered).json()).toEqual({ named: false });
+  const id = new URL(page.url()).searchParams.get('thread')!.slice(0, 8);
+  await expect(sidebar.getByRole('button', { name: `Chat ${id}`, exact: true })).toBeVisible();
+
+  await send(page, '[topic] How large are these micelles?');
+  await expect(page.getByRole('heading', { name: 'Size of micelles' })).toBeVisible();
+  await expect(sidebar.locator('[aria-current=page]')).toHaveText('Size of micelles');
+
+  await page.request.patch(`/chats/${new URL(page.url()).searchParams.get('thread')}`, { data: { title: 'My micelles' }, headers: { Origin: new URL(page.url()).origin } });
+  await page.reload();
+  await send(page, '[topic] And in heavy water?');
+  await expect(answers(page)).toHaveCount(3);
+  await ready(page);
+  await expect(page.getByRole('heading', { name: 'My micelles' })).toBeVisible();
+  expect(asked).toHaveLength(2); // not again for a conversation that has a name
+});
+
 test('a group of conversations folds, and the browser remembers it', async ({ page }) => {
   type Listed = { thread_id: string };
   const others = (await (await page.request.get('/chats?limit=100')).json() as Listed[]).map(chat => chat.thread_id);
