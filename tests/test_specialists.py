@@ -141,8 +141,11 @@ def test_software_specialist_owns_fixed_model_and_runtime(
         expected.extend(["analyze_tiff", "inspect_data", "plot_data", "fit_data"])
     assert extra_names == expected
     assert ("fit_data" in created["agent_kwargs"]["system_prompt"]) is can_execute
-    assert created["agent_kwargs"]["middleware"][1:] == middleware
-    assert type(created["agent_kwargs"]["middleware"][0]).__name__ == "PersonalToolsMiddleware"
+    wired = created["agent_kwargs"]["middleware"]
+    assert type(wired[0]).__name__ == "PersonalToolsMiddleware"
+    # With the sandbox, the step that keeps executed scripts comes before the sandbox middleware.
+    assert [m.name for m in wired[1:-len(middleware)]] == (["KeepScripts"] if can_execute else [])
+    assert wired[-len(middleware):] == middleware
     assert created["agent_kwargs"]["response_format"].schema.__name__ == "SpecialistReport"
     assert "protected_tool_names" not in created["middleware_kwargs"]
     assert created["agent_kwargs"]["context_schema"] is RuntimeModelContext

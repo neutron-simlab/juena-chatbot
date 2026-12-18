@@ -22,6 +22,7 @@ from juena_core.agents.specialist_runtime import (
     has_authored_skills,
     load_markdown,
 )
+from juena.agents.specialists.software.kept_scripts import keep_scripts
 from juena.agents.specialists.software.tools import (
     FILESYSTEM_TOOL_DESCRIPTIONS,
     build_tools,
@@ -221,6 +222,9 @@ def build_software_specialist(
         # Background jobs keep their own budget; levels are per message.
         levels=None if unattended else SPECIALIST_LEVELS,
     )
+    if can_execute:
+        # First, so it sees whether a command succeeded; the sandbox deletes scripts after the answer.
+        middleware = [keep_scripts(backend), *middleware]
     if context7_tools:
         middleware = [PersonalToolsMiddleware("context7", ("resolve-library-id", "query-docs")), *middleware]
     runnable = create_agent(

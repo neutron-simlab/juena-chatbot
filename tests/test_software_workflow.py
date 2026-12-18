@@ -4,12 +4,15 @@ import asyncio
 import json
 import shlex
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from deepagents.backends.protocol import ExecuteResponse
+from deepagents.backends.sandbox import BaseSandbox
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from juena_core.sandbox.evidence import record_sandbox_execution
 from juena_core.sandbox.middleware import SandboxExecutionMiddleware
 from juena_core.server.agent.runtime_model_middleware import RuntimeModelContext
@@ -23,6 +26,7 @@ from openai import APIConnectionError
 
 from juena.agents.juena_agent import OneSoftwareTask
 from juena.agents.specialists.software.agent import build_software_prompt
+from juena.agents.specialists.software.kept_scripts import keep_scripts
 from juena.tools import sans
 from juena.tools.source_research import build_source_tools
 
@@ -221,6 +225,80 @@ async def test_source_and_inspection_overlap_before_fit_and_can_be_recalled(repo
     assert [e["graph_run_id"] for e in snapshot.values["execution_events"]] == ["run", "run"]
     assert messages["c"].status == "success"
     assert messages["c"].name == "fit_data"
+
+
+class LocalSandbox(BaseSandbox):
+    """Runs commands with bash in a temporary folder that stands in for `/workspace`."""
+
+    def __init__(self, root):
+        self.root = root
+
+    @property
+    def id(self):
+        return "local"
+
+    def execute(self, command, *, timeout=None):
+        done = subprocess.run(
+            ["bash", "-c", command.replace("/workspace", str(self.root))],
+            cwd=self.root, capture_output=True, text=True, timeout=30,
+        )
+        status = "completed" if done.returncode == 0 else "failed"
+        record_sandbox_execution(command=command, status=status, exit_code=done.returncode)
+        output = (done.stdout + done.stderr).replace(str(self.root), "/workspace")
+        return ExecuteResponse(output=output, exit_code=done.returncode)
+
+    def upload_files(self, files):
+        raise NotImplementedError
+
+    def download_files(self, paths):
+        raise NotImplementedError
+
+
+@pytest.mark.asyncio
+async def test_scripts_a_successful_command_ran_are_kept(tmp_path):
+    root = tmp_path / "workspace"
+    for name, text in {
+        ".scratch/fit.py": "print('fitted')\n",
+        ".scratch/fail.py": "raise SystemExit(1)\n",
+        "tools/prep.sh": "echo prepared\n",
+        "outputs/result.py": "saved already\n",
+        "uploads/mine.py": "the scientist's own\n",
+    }.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    (tmp_path / "secret.py").write_text("outside")
+    (root / ".scratch/link.py").symlink_to(tmp_path / "secret.py")
+    python = sys.executable
+    ran = call(
+        "execute",
+        "ran",
+        command=f"cd /workspace && {python} .scratch/fit.py && sh tools/prep.sh;"
+        " cat .scratch/link.py outputs/result.py uploads/mine.py; echo .scratch/missing.py",
+    )
+    failed = call("execute", "failed", command=f"{python} /workspace/.scratch/fail.py")
+    backend = LocalSandbox(root)
+    graph = create_agent(
+        model=Specialist(
+            responses=[AIMessage("", tool_calls=[ran]), AIMessage("", tool_calls=[failed]), AIMessage("Done")]
+        ),
+        middleware=[keep_scripts(backend), SandboxExecutionMiddleware(), FilesystemMiddleware(backend=backend)],
+        context_schema=RuntimeModelContext,
+        checkpointer=InMemorySaver(),
+    )
+    context = RuntimeModelContext(provider="blablador", model="fake", run_id="run", thread_id="t", user_id="u")
+    state = await graph.ainvoke(
+        {"messages": [("user", "Fit it.")]}, {"configurable": {"thread_id": "t"}}, context=context
+    )
+    kept = sorted(str(p.relative_to(root / "outputs/scripts")) for p in (root / "outputs/scripts").rglob("*"))
+    assert kept == ["fit.py", "tools", "tools/prep.sh"]
+    assert (root / "outputs/scripts/fit.py").read_text() == "print('fitted')\n"
+    messages = {m.tool_call_id: m for m in state["messages"] if isinstance(m, ToolMessage)}
+    assert "fitted" in messages["ran"].text
+    assert "/workspace/.scratch/fit.py, /workspace/tools/prep.sh. Do not copy" in messages["ran"].text
+    assert messages["failed"].status == "error" and "kept" not in messages["failed"].text
+    # The copy is the application's own step, not a second execution of the scientist's analysis.
+    snapshot = await graph.aget_state({"configurable": {"thread_id": "t"}})
+    assert [e["exit_code"] for e in snapshot.values["execution_events"]] == [0, 1]
 
 
 def test_unattended_prompt_does_not_offer_foreground_workers(monkeypatch):
