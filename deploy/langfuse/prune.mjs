@@ -1,4 +1,4 @@
-// Production Langfuse's 30-day retention (deploy/LANGFUSE.md, "Retention").
+// Production Langfuse's 30-day retention (deploy/langfuse/LANGFUSE.md, "Retention").
 // Runs daily inside the langfuse-web container, which holds the project's keys
 // and ClickHouse's credentials: `sudo ./juena prod langfuse-prune [--dry-run]`.
 const days = Number(process.env.PRUNE_DAYS);

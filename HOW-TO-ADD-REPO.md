@@ -348,5 +348,5 @@ If you just want the operator checklist:
    a non-zero chunk count
 
 For the server, use the `prod` command variants above. See
-[deployment troubleshooting](deploy/TROUBLESHOOTING.md#rag-is-healthy-but-repositories-or-search-tools-are-missing)
+[deployment troubleshooting](deploy/server/TROUBLESHOOTING.md#rag-is-healthy-but-repositories-or-search-tools-are-missing)
 if configured, cloned and indexed repositories disagree.

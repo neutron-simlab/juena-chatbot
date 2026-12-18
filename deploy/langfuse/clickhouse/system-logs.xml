@@ -1,5 +1,5 @@
 <!--
-  ClickHouse's own log tables (deploy/LANGFUSE.md, "Retention"). Several hold
+  ClickHouse's own log tables (deploy/langfuse/LANGFUSE.md, "Retention"). Several hold
   query or error text with no expiry. Langfuse reads only the query log, which
   is kept 30 days; every other log table ClickHouse 25.12 configures is off. Its
   console log still goes to the journal. Tables left from an earlier

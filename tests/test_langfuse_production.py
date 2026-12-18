@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION = ROOT / "deploy/langfuse/production.compose.yml"
 DEVELOPMENT = ROOT / "deploy/langfuse/docker-compose.yml"
-GATEWAYS = ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"]
+GATEWAYS = ["deploy/server/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"]
 
 
 def _compose(path: Path) -> dict:
@@ -136,7 +136,7 @@ def test_daily_pruning_drops_only_the_log_tables_that_are_switched_off() -> None
 
 def _server_blocks(config: str) -> list[str]:
     text = (ROOT / config).read_text()
-    mode = "standalone" if config == "deploy/nginx.conf" else "shared"
+    mode = "standalone" if config == "deploy/server/nginx.conf" else "shared"
     assert f"include /etc/nginx/juena-langfuse/{mode}-server*.conf;" in text
     text += (PRODUCTION.parent / "gateway" / f"{mode}-server.conf").read_text()
     return re.split(r"(?m)^server \{", text)[1:]

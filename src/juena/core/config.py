@@ -248,7 +248,7 @@ class Config:
     # Development-only sign-in bypass, for running without an SP registered
     # with the FZJ IdP. Refused outright outside development: the process will
     # not start rather than silently exposing an unauthenticated login route.
-    # See deploy/SAML-IFFLOGIN.md.
+    # See deploy/sign-in/SAML-IFFLOGIN.md.
     _auth_dev_bypass = os.getenv("AUTH_DEV_BYPASS", "false").lower() == "true"
     if _auth_dev_bypass and not _development:
         raise RuntimeError(

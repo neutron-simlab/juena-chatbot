@@ -52,7 +52,7 @@ persistent NameID checks remain enforced.
 Deploy the fixed checkout with `sudo ./juena prod up`, then begin a **new** login
 from JueNA. Do not replay an old ACS form: it belongs to an earlier request.
 Verify the signed-in identity, logout and repeat login using
-[the SAML checklist](SAML-IFFLOGIN.md#acceptance-checklist). A 303 login redirect
+[the SAML checklist](../sign-in/SAML-IFFLOGIN.md#acceptance-checklist). A 303 login redirect
 alone is not an end-to-end login test.
 
 This is an application/IdP compatibility fix. On a dedicated host, configure the
@@ -124,7 +124,7 @@ Omit IDs to process the whole registry. Runs process repositories sequentially
 and skip unchanged revisions. If a run fails, inspect its final errors, retry
 the affected IDs, and check their catalogue counts. Do not delete the database
 or re-ingest successful entries with `--force` merely to retry failed entries.
-See [HOW-TO-ADD-REPO.md](../HOW-TO-ADD-REPO.md) for configuration changes.
+See [HOW-TO-ADD-REPO.md](../../HOW-TO-ADD-REPO.md) for configuration changes.
 
 ### Hugging Face warning during Blablador ingestion
 
@@ -161,7 +161,7 @@ both app and worker errors; an enabled switch alone is not evidence of success.
 
 ## OpenSandbox startup and result collection
 
-Run `sudo ./juena prod doctor` to check the service, scientific image, admission slots and quota. Run `sudo ./juena prod sandbox-test` to check the private data path and a downloadable TIFF comparison. If staging or the workload reports unbounded storage, verify the mounted ext4 volume and the service account’s Podman graph root. If a carried input changed, remove it in the composer and select the new revision. For service errors use `sudo ./juena prod sandbox-logs` and the [OpenSandbox runbook](SANDBOX.md).
+Run `sudo ./juena prod doctor` to check the service, scientific image, admission slots and quota. Run `sudo ./juena prod sandbox-test` to check the private data path and a downloadable TIFF comparison. If staging or the workload reports unbounded storage, verify the mounted ext4 volume and the service account’s Podman graph root. If a carried input changed, remove it in the composer and select the new revision. For service errors use `sudo ./juena prod sandbox-logs` and the [OpenSandbox runbook](../sandbox/SANDBOX.md).
 
 ## Gateway and lifecycle checks
 
@@ -172,4 +172,4 @@ setting. A dedicated VM does not need the shared overlay or `juena-edge` project
 `prod up` deploys the app and tests enabled analysis. Rerun `prod sandbox-setup` for service or scientific image changes. `prod down` stops the application and preserves its data volumes.
 In shared mode it leaves eLabFTW and the gateway running; JueNA's hostname can
 return an upstream error while the app is stopped. See
-[shared-gateway recovery](SHARED-PROXY.md) for its independent nginx project.
+[shared-gateway recovery](../shared-proxy/SHARED-PROXY.md) for its independent nginx project.

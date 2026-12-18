@@ -153,5 +153,5 @@ PY
     fi
     mv -T "$candidate" "$PROD_ENV_FILE.opensandbox-ready"
     echo "Selected-file comparison passed. Candidate environment: $PROD_ENV_FILE.opensandbox-ready"
-    echo "Use the cutover and rollback commands in deploy/SANDBOX.md."
+    echo "Use the cutover and rollback commands in deploy/sandbox/SANDBOX.md."
 }

@@ -53,7 +53,7 @@ Record outcomes and evidence, not just that commands were invoked:
 | Configuration | Gateway mode, environment revision, installed paths and backup reference; no plaintext secrets in the report |
 | Capacity | Host resources, service limits, measured workload peaks and any OOM/swap observations |
 | Application | Running image ID, dependency pins, startup/schema checks, public API/UI health |
-| SAML | Registration and trust confirmation plus the [browser checklist](SAML-IFFLOGIN.md#acceptance-checklist) |
+| SAML | Registration and trust confirmation plus the [browser checklist](../sign-in/SAML-IFFLOGIN.md#acceptance-checklist) |
 | Retrieval | Each desired repository's indexed chunk count and revision; configured/cloned alone is insufficient |
 | Sandbox | App flag, queue and worker connection, a passing queued PNG test, and image delivery in an authenticated chat |
 | Shared gateway | Both applications remain reachable; record any routing change and its recovery result |
@@ -63,7 +63,7 @@ Distinguish observations made directly from operator-supplied output. Include th
 date, timezone and tested source/image. A partial ingestion run does not prove
 all repositories are indexed; a worker lock does not prove a plot was delivered.
 
-Use the [sandbox rollout checks](SANDBOX.md#broader-rollout-acceptance) for a wider
+Use the [sandbox rollout checks](../sandbox/SANDBOX.md#broader-rollout-acceptance) for a wider
 release. Tests run locally should record their environment and skipped checks;
 they do not replace target-host or browser acceptance.
 
@@ -81,7 +81,7 @@ Keep the worker stopped until its dependencies match the recovered app.
 Shared-gateway rollback restores routing only. Retain the existing application's
 configuration and database recovery material independently. See
 [SERVER.md](SERVER.md#capacity-persistence-and-rollback) and
-[SHARED-PROXY.md](SHARED-PROXY.md#renewal-diagnostics-and-recovery).
+[SHARED-PROXY.md](../shared-proxy/SHARED-PROXY.md#renewal-diagnostics-and-recovery).
 
 ## Suggested private record
 

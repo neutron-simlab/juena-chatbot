@@ -1,5 +1,5 @@
 # =============================================================================
-# Production Langfuse for JueNA's traces -- see deploy/LANGFUSE.md, "Production"
+# Production Langfuse for JueNA's traces -- see deploy/langfuse/LANGFUSE.md, "Production"
 # =============================================================================
 # Run only through the launcher, which passes /etc/juena/langfuse.env:
 #

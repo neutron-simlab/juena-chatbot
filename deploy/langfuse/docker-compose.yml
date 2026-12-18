@@ -1,5 +1,5 @@
 # =============================================================================
-# Self-hosted Langfuse for JueNA's traces -- see deploy/LANGFUSE.md
+# Self-hosted Langfuse for JueNA's traces -- see deploy/langfuse/LANGFUSE.md
 # =============================================================================
 # Adapted from Langfuse's own docker-compose.yml (v4). Run it through the
 # launcher, which always passes the project name and env file:
@@ -72,7 +72,7 @@ services:
       <<: *langfuse-env
       # First boot only: these create the org, project, API key pair and login
       # that do not exist yet. Changing them later rotates nothing -- see
-      # deploy/LANGFUSE.md before exposing this instance anywhere.
+      # deploy/langfuse/LANGFUSE.md before exposing this instance anywhere.
       LANGFUSE_INIT_ORG_ID: juena
       LANGFUSE_INIT_ORG_NAME: JueNA
       LANGFUSE_INIT_PROJECT_ID: juena-chatbot

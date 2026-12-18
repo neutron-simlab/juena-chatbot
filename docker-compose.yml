@@ -298,7 +298,7 @@ services:
     ports:
       - "${JUENA_HTTPS_BIND:-0.0.0.0}:${JUENA_HTTPS_PORT:-443}:443"
     volumes:
-      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/server/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ${JUENA_TLS_DIR:-./.tls}:/etc/nginx/tls:ro
     networks: [chatbot-network]
     depends_on:
