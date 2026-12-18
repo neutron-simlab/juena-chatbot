@@ -15,6 +15,9 @@ from openai import APIError
 
 from juena.tools.repo_search import _repo_virtual_path, _resolve_repo_id
 
+#: A name in the question as Python spells it. Only these characters reach the Git pattern.
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+
 
 class Source:
     """Read Git objects without checking out a revision or interpreting a symlink."""
@@ -49,6 +52,39 @@ class Source:
             return ast.parse(source), source.splitlines()
         except (SyntaxError, UnicodeDecodeError, RecursionError, ValueError):
             return None
+
+    def defining(self, query):
+        """Python files that define a name from the question at the top level, by exact text.
+
+        Meaning-based search ranks a bare class name such as `MeanSquareDisplacement`
+        below unrelated files, so the names the question spells out are looked up first.
+
+        Args:
+            query: The question; at most its first eight distinct Python-style names are used.
+
+        Returns:
+            Repository-relative paths of the Python files at the indexed revision that
+            contain a top-level `def` or `class` of one of those names.
+
+        Raises:
+            subprocess.CalledProcessError: Git failed for a reason other than "no match".
+            subprocess.TimeoutExpired: The lookup took longer than five seconds.
+        """
+        names = list(dict.fromkeys(NAME.findall(query)))[:8]
+        if not names:
+            return []
+        pattern = rf"^(async[[:space:]]+)?(def|class)[[:space:]]+({'|'.join(names)})([^A-Za-z0-9_]|$)"
+        found = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(self.root), "grep", "-I", "-l", "-E", "-e", pattern, self.revision],
+            capture_output=True,
+            text=True,
+            errors="surrogateescape",
+            timeout=5,
+        )
+        if found.returncode not in (0, 1):  # 1: no file defines any of these names
+            raise subprocess.CalledProcessError(found.returncode, "git grep")
+        prefix = f"{self.revision}:"
+        return [PurePosixPath(line.removeprefix(prefix)) for line in found.stdout.splitlines() if line.endswith(".py")]
 
     def files(self, paths):
         for file in paths:
@@ -209,11 +245,15 @@ def build_source_tools(manager, index, selector):
         revision = index.indexed_revisions().get(repo)
         if not revision or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", revision):
             return {"candidates": []}
-        hits = index.search(repo, query, n_results=20)
-        paths = dict.fromkeys(
-            PurePosixPath(h["file_path"]) for h in hits if h.get("file_path", "").endswith(".py")
-        )
+        # Code only: data and prose files can fill every place for a short question.
+        hits = index.search(repo, query, n_results=20, chunk_kinds=["code_block"])
         source = Source(manager.local_root(repo), repo, revision)
+        paths = dict.fromkeys(
+            [
+                *source.defining(query),
+                *(PurePosixPath(h["file_path"]) for h in hits if h.get("file_path", "").endswith(".py")),
+            ]
+        )
         inspect = link_candidates if state["links"] else definition_candidates
         return {"candidates": inspect(source, list(paths)[:5], query)}
 

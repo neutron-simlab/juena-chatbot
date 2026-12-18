@@ -49,6 +49,7 @@ def test_batch_independent_fits_and_standalone_replay(tmp_path, capsys):
         assert report["unscaled_errors"]["Rg"] > 0
         assert report["reduced_chi2"] < 1e-14
         script, result, image = map(Path, report["outputs"])
+        assert image.name.startswith(f"fit-{Path(path).stem}-")
         assert image.read_bytes().startswith(b"\x89PNG")
         assert json.loads(result.read_text())["parameter_covariance"] is not None
     replay = tmp_path / "replay"
@@ -65,6 +66,7 @@ def test_joint_fit_has_one_shared_radius_and_absolute_errors(tmp_path, capsys):
     assert report["values"] == pytest.approx({"I0_1": 50, "I0_2": 37, "Rg": 30})
     assert report["n"] == 100 and report["dof_nominal"] == 97
     assert len(report["outputs"]) == 3
+    assert Path(report["outputs"][0]).name.startswith("fit-a-b-")
     q = np.linspace(0.003, 0.035, 50)
     g = np.exp(-((q * 30) ** 2) / 3)
     jac = np.column_stack([np.r_[g, 0 * g], np.r_[0 * g, g], -20 * np.r_[50 * g * q**2, 37 * g * q**2]]) / 0.1

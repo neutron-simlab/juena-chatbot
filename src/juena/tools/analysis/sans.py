@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,12 @@ def _fit(work, spec):
     return report
 
 
+def _stem(paths):
+    """Name the outputs after their data, so two plots side by side say which file each shows."""
+    names = "-".join(re.sub(r"[^A-Za-z0-9_.]+", "_", Path(p).stem) for p in paths)
+    return f"fit-{names[:40]}-{uuid4().hex[:12]}"
+
+
 def _fit_batch(paths, shared_rg, output, settings):
     groups = [paths] if shared_rg else [[p] for p in paths]
     with tempfile.TemporaryDirectory() as tmp:
@@ -38,8 +45,8 @@ def _fit_batch(paths, shared_rg, output, settings):
             futures = [pool.submit(_fit, work, spec) for work, spec in jobs.items()]
             reports = [f.result() for f in futures]
         # A failed sibling cannot leave a partial batch in the output directory.
-        for work, report in zip(jobs, reports, strict=True):
-            stem = "fit-" + uuid4().hex[:12]
+        for (work, spec), report in zip(jobs.items(), reports, strict=True):
+            stem = _stem(spec["paths"])
             report["outputs"] = []
             for ext in (".py", ".json", ".png"):
                 target = output / (stem + ext)

@@ -76,6 +76,7 @@ class RagVectorIndex:
         n_results: int = 10,
         where: dict[str, Any] | None = None,
         query_embedding: list[float] | None = None,
+        chunk_kinds: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """The chunks closest to ``query`` in one repository.
 
@@ -88,11 +89,13 @@ class RagVectorIndex:
             n_results: Maximum number of hits.
             where: Equality filter on hit fields, e.g. ``{"is_doc": True}``.
             query_embedding: Ignored.
+            chunk_kinds: Only chunks of these kinds, e.g. ``["code_block"]`` for
+                source code without prose or data files.
 
         Returns:
             Hit dictionaries, in the store's ranking.
         """
-        return self._search([repo_id], query, n_results=n_results, where=where)
+        return self._search([repo_id], query, n_results=n_results, where=where, chunk_kinds=chunk_kinds)
 
     def search_many(
         self,
@@ -186,6 +189,7 @@ class RagVectorIndex:
         *,
         n_results: int,
         where: dict[str, Any] | None,
+        chunk_kinds: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         if self._scope is not None:
             sources = [source for source in sources if source in self._scope]
@@ -195,6 +199,7 @@ class RagVectorIndex:
         result = self._store.search(
             query,
             sources=sources,
+            chunk_kinds=chunk_kinds,
             k=max(wanted * CANDIDATE_FACTOR, 100),
             n=wanted,
         )

@@ -7,6 +7,7 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from deepagents.backends.protocol import ExecuteResponse
 from juena_core.sandbox.evidence import record_sandbox_execution
@@ -18,6 +19,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.runtime import get_runtime
+from openai import APIConnectionError
 
 from juena.agents.juena_agent import OneSoftwareTask
 from juena.agents.specialists.software.agent import build_software_prompt
@@ -91,7 +93,7 @@ def repo(tmp_path):
     )
     index = SimpleNamespace(
         indexed_revisions=lambda: {"sample": rev},
-        search=lambda repo, query, n_results: [{"file_path": "lib.py"}],
+        search=lambda repo, query, n_results, chunk_kinds: [{"file_path": "lib.py"}],
     )
     return manager, index, rev
 
@@ -117,7 +119,7 @@ async def test_review_uses_indexed_revision_and_rejects_ambiguous_evidence(repo)
     assert result["revision"] == rev
     assert "No matching" in await link.ainvoke(dict(query, query="shadow calls what?"))
     index.search = lambda *a, **kw: [{"file_path": p} for p in ("../lib.py", "/lib.py", "link.py")]
-    assert "No matching" in await definition.ainvoke(query)
+    assert "No matching" in await definition.ainvoke(dict(query, query="doubling"))
     assert "configured" in await definition.ainvoke(dict(query, repo="unknown"))
     assert selector.ainvoke.await_count == 1
     index.search = lambda *a, **kw: [{"file_path": "lib.py"}]
@@ -126,6 +128,30 @@ async def test_review_uses_indexed_revision_and_rejects_ambiguous_evidence(repo)
     index.indexed_revisions = lambda: {"sample": "main"}
     assert "No matching" in await definition.ainvoke(query)
     assert selector.ainvoke.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unreachable_selector_points_to_ordinary_retrieval(repo):
+    manager, index, rev = repo
+    down = APIConnectionError(request=httpx.Request("POST", "https://selector.invalid/v1/chat/completions"))
+    selector = SimpleNamespace(ainvoke=AsyncMock(side_effect=down))
+    definition, _ = build_source_tools(manager, index, selector)
+    assert "unavailable" in await definition.ainvoke({"repo": "sample", "query": "calculate"})
+
+
+@pytest.mark.asyncio
+async def test_names_in_the_question_find_their_files_when_search_misses_them(repo):
+    manager, index, rev = repo
+    selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="0")))
+    definition, link = build_source_tools(manager, index, selector)
+    # Meaning-based search ranked only a data file; the spelled-out names still lead to the code.
+    index.search = lambda *a, **kw: [{"file_path": "data.txt"}]
+    found = json.loads(await link.ainvoke({"repo": "sample", "query": "Job.step"}))
+    assert (found["caller_path"], found["symbol"], found["revision"]) == ("/repos/sample/job.py", "calculate", rev)
+    found = json.loads(await definition.ainvoke({"repo": "sample", "query": "calculate"}))
+    assert (found["path"], found["start_line"]) == ("/repos/sample/lib.py", 1)
+    # `changed` was written after the indexed commit, so it is not evidence.
+    assert "No matching" in await definition.ainvoke({"repo": "sample", "query": "changed"})
 
 
 @pytest.mark.asyncio
