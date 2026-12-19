@@ -10,7 +10,7 @@ server, which shows what it received at ``http://127.0.0.1:19625/emails``.
 
 Start it with ``./juena page-test`` (or ``./juena page-test --serve`` to try the
 page by hand). A word in square brackets chooses the answer: ``[formulas]``,
-``[wait 5]``, ``[ask]``, ``[plot]``, ``[delegate]``, ``[memory]``, ``[files]``, ``[fail]``.
+``[wait 5]``, ``[ask]``, ``[plot]``, ``[delegate]``, ``[specialists]``, ``[memory]``, ``[files]``, ``[fail]``.
 A conversation with the word ``[topic]`` gets a name, the others have no topic yet.
 """
 
@@ -82,7 +82,7 @@ def _call(name: str, **arguments) -> dict:
     return {"name": name, "arguments": json.dumps(arguments)}
 
 
-def _reply(messages: list[dict]) -> str | list[dict]:
+async def _reply(messages: list[dict]) -> str | list[dict]:
     """Decide what the model says next: a text, or the tools it wants to use."""
     texts = [(index, str(message["content"])) for index, message in enumerate(messages) if message["role"] == "user"]
     asked = next(((index, text) for index, text in reversed(texts) if re.search(r"\[\w+( \d+)?\]", text)), texts[-1])
@@ -100,10 +100,19 @@ def _reply(messages: list[dict]) -> str | list[dict]:
             "plot": [_call("deliver_plot")],
             "delegate": [_call("task", subagent_type="software-specialist", description="Find the sphere model. [report]")],
             "memory": [_call("task", subagent_type="neutron-research-specialist", description="Up or down? [unsourced]")],
+            # Both at once; each lists a folder, then thinks for a while before it reports.
+            "specialists": [
+                _call("task", subagent_type="neutron-research-specialist", description="Find the paper. [list 10]"),
+                _call("task", subagent_type="software-specialist", description="Find the code. [list 10]"),
+            ],
+            "list": [_call("ls", path="/")],
             "unsourced": [_call("SpecialistReport", status="completed", finding="Down, from memory.")],
         }.get(word)
         if calls:
             return calls
+    if word == "list":
+        await asyncio.sleep(int(seconds))
+        return [_call("SpecialistReport", status="completed", finding="Listed the folder.")]
     if guidance:
         return f"Done, and I followed your guidance: {guidance[-1]}"
     if word == "ask":
@@ -122,11 +131,12 @@ async def complete(request: Request):
     if body["model"] == NAMING_MODEL:
         reply = "Size of micelles" if "[topic]" in body["messages"][-1]["content"] else "NONE"
     else:
-        reply = _reply(body["messages"])
+        reply = await _reply(body["messages"])
     number = len(body["messages"])
     message = {"role": "assistant", "content": reply} if isinstance(reply, str) else {
         "role": "assistant", "content": None,
-        "tool_calls": [{"index": index, "id": f"call-{number}-{index}", "type": "function", "function": call} for index, call in enumerate(reply)],
+        # Unique, as Blablador's are: two specialists at the same point must not share one.
+        "tool_calls": [{"index": index, "id": f"call-{secrets.token_hex(4)}", "type": "function", "function": call} for index, call in enumerate(reply)],
     }
     frame = {"id": f"answer-{number}", "created": 0, "model": body["model"]}
     if not body.get("stream"):

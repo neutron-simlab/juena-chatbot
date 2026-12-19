@@ -187,6 +187,33 @@ test('Stop ends the answer, and the next question works', async ({ page }) => {
   await expect(answers(page)).toContainText('Done.');
 });
 
+test('two specialists at once: each folds its own steps, and Stop leaves none running', async ({ page }) => {
+  await ask(page, '[specialists] Find the paper and the code');
+  const activity = page.locator('.activity');
+  const summary = activity.locator(':scope > summary');
+  const specialist = (name: string) => activity.getByRole('listitem').filter({ hasText: `Ask the ${name}` });
+  // Folded, each specialist is one line: how many steps, and the latest. A server that has just
+  // started can take a few seconds more for the first step.
+  for (const name of ['neutron research specialist', 'software specialist']) {
+    await expect(specialist(name).locator('.fold > summary')).toHaveText(/^1 step\b.*List \/$/, { timeout: 15_000 });
+    await expect(specialist(name).locator('.fold > ol')).toBeHidden();
+  }
+  const fold = specialist('software specialist').locator('.fold');
+  await fold.locator('summary').click();
+  await expect(fold.getByRole('listitem')).toContainText(['List /']);
+  await checkAccessibility(page);
+  // Closed, the panel still says what each specialist is doing.
+  await summary.click();
+  await expect(activity).not.toHaveAttribute('open');
+  await expect(summary).toContainText('Neutron research specialist: List /');
+  await expect(summary).toContainText('Software specialist: List /');
+
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await expect(page.getByText('You stopped this answer.')).toBeVisible();
+  await expect(activity.locator('.spin')).toHaveCount(0);
+  await expect(activity.locator('li[data-state="unfinished"]')).toHaveCount(2);
+});
+
 test('guidance reaches a running answer', async ({ page }) => {
   await ask(page, '[wait 3] a search');
   await expect(page.getByText('wait(3)').first()).toBeVisible();

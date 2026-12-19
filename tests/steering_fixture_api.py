@@ -20,6 +20,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Too
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from deepagents.backends import StateBackend
+from deepagents.middleware.subagents import SubAgentMiddleware
 
 from juena_core.agents.specialist_outcome import ArtifactMessageMiddleware, _identity
 from juena_core.agents.steering import SteeringMiddleware
@@ -33,8 +35,8 @@ from juena_core.sandbox.approvals import SandboxResumeInput, register_sandbox_in
 def start_fixture_api(port=19622, research_seconds=5):
     """Serve the fixture until the process ends.
 
-    The words "slow", "ask", "approval", "plot" and "fail" in a message choose
-    what the stand-in model does.
+    The words "slow", "ask", "approval", "plot", "specialists" and "fail" in a
+    message choose what the stand-in model does.
 
     Args:
         port: Local port to listen on.
@@ -77,7 +79,12 @@ def start_fixture_api(port=19622, research_seconds=5):
             results = [m.tool_call_id for m in after if isinstance(m, ToolMessage)]
             if "fail" in last_user.content:
                 raise RuntimeError("The stand-in model was told to fail")
-            if not results:
+            if not results and "specialists" in last_user.content:
+                answer = AIMessage(content="", tool_calls=[
+                    {"name":"task","args":{"subagent_type":"neutron-research-specialist","description":"papers"},"id":"fixture-neutron"},
+                    {"name":"task","args":{"subagent_type":"software-specialist","description":"fit"},"id":"fixture-software"},
+                ])
+            elif not results:
                 call = {"name":"search","args":{"delay":600 if "slow" in last_user.content else research_seconds},"id":"fixture-search"}
                 if "plot" in last_user.content:
                     call = {"name":"plot","args":{},"id":"fixture-plot"}
@@ -99,11 +106,36 @@ def start_fixture_api(port=19622, research_seconds=5):
             for word in re.findall(r"\S+\s*", answer.content) or [""]:
                 yield ChatGenerationChunk(message=AIMessageChunk(content=word, tool_calls=answer.tool_calls))
 
+    class Specialist(Model):
+        """Takes one research step, then reports, so two can work at once.
+
+        The "fit" job first calls the tool with a wrong argument, as a real
+        model sometimes does, so one specialist has a failed step.
+        """
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            from langchain_core.outputs import ChatGeneration, ChatResult
+            job = next(m for m in messages if isinstance(m, HumanMessage)).content
+            done = sum(isinstance(m, ToolMessage) for m in messages)
+            if job == "fit" and not done:
+                answer = AIMessage(content="", tool_calls=[{"name":"search","args":{"delay":"soon"},"id":"fixture-fit-wrong"}])
+            elif done < (2 if job == "fit" else 1):
+                answer = AIMessage(content="", tool_calls=[{"name":"search","args":{"delay":research_seconds},"id":f"fixture-{job}"}])
+            else:
+                answer = AIMessage(content="Fixture report")
+            return ChatResult(generations=[ChatGeneration(message=answer)])
+
+    specialists = [
+        {"name": name, "description": "A fixture specialist.",
+         "runnable": create_agent(Specialist(responses=[AIMessage(content="unused")]), tools=[search])}
+        for name in ("neutron-research-specialist", "software-specialist")
+    ]
     checkpointer = InMemorySaver()
     graph = create_agent(
         Model(responses=[AIMessage(content="unused")]),
         tools=[search, execute, plot, build_ask_user_tool("fixture")],
-        middleware=[SteeringMiddleware("supervisor"), HumanInTheLoopMiddleware(interrupt_on={"execute": True}), ArtifactMessageMiddleware()],
+        middleware=[SteeringMiddleware("supervisor"), HumanInTheLoopMiddleware(interrupt_on={"execute": True}), ArtifactMessageMiddleware(),
+                    SubAgentMiddleware(backend=StateBackend(), subagents=specialists)],
         checkpointer=checkpointer,
     )
 

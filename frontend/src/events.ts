@@ -36,18 +36,21 @@ export type Message = {
   response_metadata?: { unchecked?: boolean };
 };
 
+/** Sent with a step a specialist took: its name, and the supervisor's step that started it. */
+export type FromSpecialist = { agent?: string; parent_tool_call_id?: string };
+
 export type StreamEvent =
   | { type: 'thread'; thread_id: string }
   | { type: 'run'; run_id: string; state: RunState; error: string | null; instructions: Guidance[] }
-  | {
+  | ({
       type: 'status';
       phase: 'thinking' | 'researching' | 'tool_call' | 'tool' | 'done';
       label: string;
       tool_call_id?: string;
       failed?: boolean;
       from_subagent?: boolean;
-    }
-  | { type: 'sandbox_status'; status: string; label?: string }
+    } & FromSpecialist)
+  | ({ type: 'sandbox_status'; status: string; label?: string } & FromSpecialist)
   | { type: 'token'; content: string }
   | { type: 'message'; content: Message }
   | ({ type: 'artifact' } & Artifact)

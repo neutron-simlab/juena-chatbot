@@ -1,11 +1,11 @@
 // The events come from the real server code, recorded by tests/test_page_events.py.
 
 import { expect, test } from 'vitest';
-import { answerOf, conversation, CONNECTION_LOST, isLive, turnsFrom, type Action, type Turn } from '../../src/conversation';
+import { answerOf, conversation, CONNECTION_LOST, foldLabel, isLive, stepGroups, turnsFrom, workingLines, type Action, type Turn } from '../../src/conversation';
 import { readEvents, type Artifact, type Message, type StreamEvent } from '../../src/events';
 import recorded from './recorded-events.json';
 
-const { question, stop, plot, failure } = recorded as unknown as Record<'question' | 'stop' | 'plot' | 'failure', {
+const { question, stop, plot, failure, specialists } = recorded as unknown as Record<'question' | 'stop' | 'plot' | 'failure' | 'specialists', {
   events: StreamEvent[]; resumed: StreamEvent[]; stored: Message[];
 }>;
 const ask = (text: string): Action => ({ type: 'send', text, files: [], at: 0 });
@@ -55,6 +55,27 @@ test('an unchecked answer is marked, live and after a reload', () => {
   expect(play([], ask('…'), { type: 'message', content: message })[0].unchecked).toBe(true);
   expect(turnsFrom([{ type: 'human', id: '0', content: '…', custom_data: {} }, message])[0].unchecked).toBe(true);
   expect(play([], ask('…'), { type: 'message', content: { ...message, response_metadata: {} } })[0].unchecked).toBeFalsy();
+});
+
+test('two specialists at once: each step is listed under the specialist that took it', () => {
+  const turn = play([], ask('Ask two specialists'), ...specialists.events)[0];
+  expect(stepGroups(turn.steps).map(({ step, inside }) => [`${step.state}: ${step.label}`, inside.map(child => `${child.state}: ${child.agent}`)])).toEqual([
+    ['done: Ask the neutron research specialist: “papers”', ['done: neutron-research-specialist']],
+    ['done: Ask the software specialist: “fit”', ['failed: software-specialist', 'done: software-specialist']],
+  ]);
+});
+
+test('each specialist folds into one line that counts its steps and its failures', () => {
+  const turn = play([], ask('Ask two specialists'), ...specialists.events)[0];
+  expect(stepGroups(turn.steps).map(({ inside }) => foldLabel(inside))).toEqual(['1 step', '2 steps, 1 failed']);
+});
+
+test('the closed list names each specialist at work, and only while more than one works', () => {
+  const until = (phase: string, id: string) => play([], ask('…'), ...specialists.events.slice(0, 1 + specialists.events.findIndex(event =>
+    event.type === 'status' && event.phase === phase && event.tool_call_id === id)))[0];
+  expect(workingLines(until('tool_call', 'fixture-fit'))).toEqual(['Neutron research specialist: search(1)', 'Software specialist: search(1)']);
+  const one = until('tool', 'fixture-neutron'); // the neutron specialist is done
+  expect(workingLines(one)).toEqual([one.label]);
 });
 
 test('a stopped answer is not an error', () => {

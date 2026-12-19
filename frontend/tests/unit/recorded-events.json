@@ -576,5 +576,180 @@
     "timestamp": null
    }
   ]
+ },
+ "specialists": {
+  "events": [
+   {
+    "type": "thread",
+    "thread_id": "specialists"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000010",
+    "thread_id": "specialists",
+    "state": "preparing",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "thinking",
+    "label": "Thinking…"
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000010",
+    "thread_id": "specialists",
+    "state": "running",
+    "error": null,
+    "instructions": []
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "Ask the neutron research specialist: “papers”",
+    "tool": "task",
+    "tool_call_id": "fixture-neutron",
+    "from_subagent": false
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "Ask the software specialist: “fit”",
+    "tool": "task",
+    "tool_call_id": "fixture-software",
+    "from_subagent": false
+   },
+   {
+    "type": "status",
+    "phase": "researching",
+    "label": "Consulting a specialist…"
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "search(1)",
+    "tool": "search",
+    "tool_call_id": "fixture-papers",
+    "from_subagent": true,
+    "agent": "neutron-research-specialist",
+    "parent_tool_call_id": "fixture-neutron"
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "search(soon)",
+    "tool": "search",
+    "tool_call_id": "fixture-fit-wrong",
+    "from_subagent": true,
+    "agent": "software-specialist",
+    "parent_tool_call_id": "fixture-software"
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran search",
+    "tool": "search",
+    "tool_call_id": "fixture-fit-wrong",
+    "failed": true,
+    "from_subagent": true,
+    "agent": "software-specialist",
+    "parent_tool_call_id": "fixture-software"
+   },
+   {
+    "type": "status",
+    "phase": "tool_call",
+    "label": "search(1)",
+    "tool": "search",
+    "tool_call_id": "fixture-fit",
+    "from_subagent": true,
+    "agent": "software-specialist",
+    "parent_tool_call_id": "fixture-software"
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran search",
+    "tool": "search",
+    "tool_call_id": "fixture-papers",
+    "failed": false,
+    "from_subagent": true,
+    "agent": "neutron-research-specialist",
+    "parent_tool_call_id": "fixture-neutron"
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran search",
+    "tool": "search",
+    "tool_call_id": "fixture-fit",
+    "failed": false,
+    "from_subagent": true,
+    "agent": "software-specialist",
+    "parent_tool_call_id": "fixture-software"
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran task",
+    "tool": "task",
+    "tool_call_id": "fixture-neutron",
+    "failed": false,
+    "from_subagent": false
+   },
+   {
+    "type": "status",
+    "phase": "tool",
+    "label": "Ran task",
+    "tool": "task",
+    "tool_call_id": "fixture-software",
+    "failed": false,
+    "from_subagent": false
+   },
+   {
+    "type": "status",
+    "phase": "done",
+    "label": ""
+   },
+   {
+    "type": "token",
+    "content": "Fixture "
+   },
+   {
+    "type": "token",
+    "content": "answer: "
+   },
+   {
+    "type": "token",
+    "content": "original "
+   },
+   {
+    "type": "token",
+    "content": "scope"
+   },
+   {
+    "type": "message",
+    "content": {
+     "type": "ai",
+     "id": "lc_run--00000000-0000-0000-0000-000000000011",
+     "content": "Fixture answer: original scope",
+     "tool_calls": [],
+     "tool_call_id": null,
+     "run_id": "00000000-0000-0000-0000-000000000010",
+     "thread_id": null,
+     "response_metadata": {},
+     "custom_data": {},
+     "timestamp": null
+    }
+   },
+   {
+    "type": "run",
+    "run_id": "00000000-0000-0000-0000-000000000010",
+    "thread_id": "specialists",
+    "state": "completed",
+    "error": null,
+    "instructions": []
+   }
+  ]
  }
 }
