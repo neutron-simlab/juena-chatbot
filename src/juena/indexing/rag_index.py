@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from juena_core.log import get_logger
+from juena_rag.store.base import SourceNotFound
 
 logger = get_logger(__name__)
 
@@ -69,6 +70,27 @@ class RagVectorIndex:
     # What `repo_search` calls
     # ----------------------------------------------------------------- #
 
+    def definitions(self, repo_id: str, names: Sequence[str]) -> list[Any] | None:
+        """Find exact names within one configured repository.
+
+        Args:
+            repo_id: Repository whose declarations to look up.
+            names: Up to eight bare or qualified names.
+
+        Returns:
+            Matching declarations, or None for a client without definition lookup.
+        """
+        if not names or (self._scope is not None and repo_id not in self._scope):
+            return []
+        if not hasattr(self._store, "definitions"):
+            return None
+        try:
+            hits = self._store.definitions(names, sources=[repo_id])
+        except SourceNotFound:
+            # An older server returns HTTP 404 for the definitions endpoint.
+            return None
+        return [hit for hit in hits if hit.source_id == repo_id]
+
     def search(
         self,
         repo_id: str,
@@ -76,6 +98,7 @@ class RagVectorIndex:
         n_results: int = 10,
         where: dict[str, Any] | None = None,
         query_embedding: list[float] | None = None,
+        chunk_kinds: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """The chunks closest to ``query`` in one repository.
 
@@ -88,11 +111,13 @@ class RagVectorIndex:
             n_results: Maximum number of hits.
             where: Equality filter on hit fields, e.g. ``{"is_doc": True}``.
             query_embedding: Ignored.
+            chunk_kinds: Only chunks of these kinds, e.g. ``["code_block"]`` for
+                source code without prose or data files.
 
         Returns:
             Hit dictionaries, in the store's ranking.
         """
-        return self._search([repo_id], query, n_results=n_results, where=where)
+        return self._search([repo_id], query, n_results=n_results, where=where, chunk_kinds=chunk_kinds)
 
     def search_many(
         self,
@@ -186,6 +211,7 @@ class RagVectorIndex:
         *,
         n_results: int,
         where: dict[str, Any] | None,
+        chunk_kinds: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         if self._scope is not None:
             sources = [source for source in sources if source in self._scope]
@@ -195,6 +221,7 @@ class RagVectorIndex:
         result = self._store.search(
             query,
             sources=sources,
+            chunk_kinds=chunk_kinds,
             k=max(wanted * CANDIDATE_FACTOR, 100),
             n=wanted,
         )
@@ -218,6 +245,7 @@ def _as_chatbot_hit(hit: Any) -> dict[str, Any]:
         "id": hit.chunk_id,
         "repo_id": hit.source_id,
         "file_path": hit.source_uri or "",
+        "language": hit.language,
         "chunk_index": hit.chunk_index,
         "start_index": extra.get("start_index", 0),
         "end_index": extra.get("end_index", 0),

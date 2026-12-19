@@ -140,7 +140,10 @@ app = create_app(
     # tools in the activity log.
     stream_policy=StreamPolicy(
         custom_event_types=frozenset({"sandbox_status"}),
-        silent_tools=frozenset({"execute", "analyze_tiff"}),
+        silent_tools=frozenset({
+            "execute", "analyze_tiff", "inspect_data", "plot_data", "fit_data",
+            "research_repository", "verify_call",
+        }),
         tool_labels=JUENA_TOOL_LABELS,
     ),
     # Prepended to the supervisor's turn. The supervisor has neither `/repos`

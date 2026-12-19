@@ -31,9 +31,9 @@ and verify access from inside and outside that network. Setup opts the gateway
 into serving the UI independently of trace collection. If 8443 is occupied,
 set `LANGFUSE_UI_PORT` to an available port in `/etc/juena/juena.env` before
 setup. The gateway forwards NextAuth cookies to Langfuse and removes them from
-requests to JüNA. See [SHARED-PROXY.md](SHARED-PROXY.md) for the installed edge
+requests to JüNA. See [SHARED-PROXY.md](../shared-proxy/SHARED-PROXY.md) for the installed edge
 configuration. On a standalone gateway with an encrypted certificate key,
-enable the same password-file directive in `deploy/nginx.conf` and
+enable the same password-file directive in `deploy/server/nginx.conf` and
 `deploy/langfuse/gateway/standalone-server.conf`.
 
 ```bash

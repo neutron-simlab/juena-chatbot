@@ -1,7 +1,7 @@
 # Local development
 
 Use this setup when you need to develop or test JüNA on your own computer.
-Normal use is through the deployed server; see [SERVER.md](SERVER.md) for
+Normal use is through the deployed server; see [SERVER.md](../server/SERVER.md) for
 installation and operation. Local settings use `.env` and the development
 authentication bypass, and must not be applied to the shared server.
 
@@ -47,7 +47,7 @@ Set `RAG_BLABLADOR_API_KEY` in `.env` to the service key for indexing and search
 embeddings. Generate `JUENA_SECRET_KEY` once using the command in `env.example`
 and keep it stable across restarts. Sign in to JüNA and choose **Connect to
 Blablador** or enter an existing key in **My profile**. Tavily and Context7 keys are optional.
-See [personal API keys](PERSONAL-API-KEYS.md) for setup and upgrade instructions.
+See [personal API keys](../sign-in/PERSONAL-API-KEYS.md) for setup and upgrade instructions.
 
 For an existing local `.env` from before personal API keys, run
 `./juena profile-setup` once. It moves the old shared Blablador key to the RAG
@@ -58,6 +58,15 @@ Leave the other settings as supplied. They already set up Blablador, disabled ex
 setting up FZJ login. Use that only on your own development computer.
 
 ## 4. Prepare repository search once
+
+If you already have a database with only `sources` and `chunks`, pause repository
+imports and back up the RAG database. With `rag-db` running, run
+`./juena rag-migrate-definitions` before starting the updated services. Use
+`./juena rag-migrate-definitions --local-clones` instead if the indexed commits
+are in this checkout's `data/repos`. That directory is mounted read-only.
+The command adds definitions for all active code repositories without changing
+embeddings. A missing commit rolls back the entire operation. Restore the
+missing clone and retry. Fresh databases already include this table.
 
 From the chatbot folder, run:
 
@@ -70,7 +79,7 @@ an empty schema, and runs ingestion in a container. Repeating initialization
 preserves the existing corpus; incompatible schemas fail without changing data.
 
 Wait for this command to finish. Downloading repositories alone does not make
-them searchable. To add more software later, see [Adding repositories](../HOW-TO-ADD-REPO.md).
+them searchable. To add more software later, see [Adding repositories](../../HOW-TO-ADD-REPO.md).
 
 ## 5. Start JüNA
 
@@ -207,13 +216,13 @@ quick tests that need no browser.
 
 ## Other setups
 
-- **Linux:** install Docker with Compose, Git and uv. Follow steps 2–6. Native source installs require Node.js 24 and npm. Optional scientific execution uses the [OpenSandbox installation](SANDBOX.md).
-- **OpenAI for chat:** use the OpenAI settings in [env.example](../env.example).
+- **Linux:** install Docker with Compose, Git and uv. Follow steps 2–6. Native source installs require Node.js 24 and npm. Optional scientific execution uses the [OpenSandbox installation](../sandbox/SANDBOX.md).
+- **OpenAI for chat:** use the OpenAI settings in [env.example](../../env.example).
   Repository search still needs the Blablador key in the chatbot `.env`.
-- **FZJ login or a shared server:** use the [login setup guide](SAML-IFFLOGIN.md)
-  and [sandbox deployment guide](SANDBOX.md).
+- **FZJ login or a shared server:** use the [login setup guide](../sign-in/SAML-IFFLOGIN.md)
+  and [sandbox deployment guide](../sandbox/SANDBOX.md).
 - **Tracing every chat:** set `LANGFUSE_TRACING=true`, then run `./juena langfuse-up` for a Langfuse server on
-  <http://localhost:3000>; see the [Langfuse guide](LANGFUSE.md).
-- **More settings:** see [env.example](../env.example).
+  <http://localhost:3000>; see the [Langfuse guide](../langfuse/LANGFUSE.md).
+- **More settings:** see [env.example](../../env.example).
 - **Development checks:** run `./juena test`. Run `./juena test-integration`
   for the database checks.

@@ -183,6 +183,6 @@ with verified metadata; q must be in `1/nm` for `js.sas.smear`.
 
 Before returning, confirm in the same execution that the fit completed, expected
 parameters have finite uncertainties when the solver supplies them, and every intended
-output write succeeded. Include the reusable Python file itself in `/workspace/outputs`
-when the user requests reproducibility. Once the execution tool reports collected
+output write succeeded. The application keeps the script a successful command ran under
+`/workspace/outputs/scripts` and attaches it to the answer; do not copy it there yourself. Once the execution tool reports collected
 artifacts, do not run another command to inspect those output files.

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
 from langgraph.graph.state import CompiledStateGraph
 
 from juena_core.agents.ask_user import build_ask_user_tool
@@ -23,7 +24,7 @@ from juena.agents.specialists.neutron_research import (
     NEUTRON_RESEARCH_SPECIALIST_NAME,
     build_neutron_research_specialist,
 )
-from juena.agents.specialists.software import build_software_specialist
+from juena.agents.specialists.software import SOFTWARE_SPECIALIST_NAME, build_software_specialist
 from juena.agents.unchecked import UncheckedAnswerMiddleware
 from juena_core.llms_providers import build_chat_model
 from juena_core.log import get_logger
@@ -49,6 +50,7 @@ Give the specialist a self-contained objective with only the relevant user conte
 saved preferences. Prefer one specialist; use more only for an explicit comparison or
 clearly independent aspects that need different expertise. Resolve an ambiguous request
 with ask_user before delegating rather than guessing on the user's behalf.
+Keep all software research and data analysis for one objective in a single software task.
 
 Every result arrives as a `<specialist_report>` block paired with a
 `<verified_by_server>` block. The second block is written by the server from the actual
@@ -57,6 +59,31 @@ sandbox exit codes and the artifact store; it overrides anything the report clai
 Available specialist types:
 {available_agents}
 """
+
+
+class OneSoftwareTask(AgentMiddleware):
+    """Keep simultaneous software requests under one planner. Leave later turns alone."""
+
+    async def awrap_model_call(self, request, handler):
+        # Merge before the model update announces tool IDs in the activity stream.
+        response = await handler(request)
+        message = response.result[-1]
+        calls = getattr(message, "tool_calls", [])
+        software = [
+            c
+            for c in calls
+            if c["name"] == "task" and c["args"].get("subagent_type") == SOFTWARE_SPECIALIST_NAME
+        ]
+        if len(software) < 2 or any(not isinstance(c["args"].get("description"), str) for c in software):
+            return response
+        first = software[0]
+        parts = dict.fromkeys(c["args"]["description"] for c in software)
+        objective = "Plan all the following parts together in one report.\n\n" + "\n\n".join(parts)
+        combined = {**first, "args": {**first["args"], "description": objective}}
+        merged = [combined if c is first else c for c in calls if c is first or c not in software]
+        extra = {k: v for k, v in message.additional_kwargs.items() if k != "tool_calls"}
+        updated = message.model_copy(update={"tool_calls": merged, "additional_kwargs": extra})
+        return replace(response, result=[*response.result[:-1], updated])
 
 
 @dataclass
@@ -173,6 +200,7 @@ async def create_juena_agent(
         task_description=SUPERVISOR_TASK_DESCRIPTION,
         extra=(
             ArtifactMessageMiddleware(),
+            OneSoftwareTask(),
             NeutronAnswerMiddleware(NEUTRON_RESEARCH_SPECIALIST_NAME),
             UncheckedAnswerMiddleware(),
             # Declares the private, checkpointed marker `check_research` stamps

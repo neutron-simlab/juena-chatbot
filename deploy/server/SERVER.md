@@ -6,7 +6,7 @@ Podman. Only the chatbot repository is cloned. `uv.lock` fixes the published
 core/RAG revisions; Docker builds core's Files frontend with Node.js 24.
 
 Choose a standalone gateway for a dedicated JüNA host, or follow
-[SHARED-PROXY.md](SHARED-PROXY.md) when sharing HTTPS with another application.
+[SHARED-PROXY.md](../shared-proxy/SHARED-PROXY.md) when sharing HTTPS with another application.
 Production commands always build the checkout containing the invoked launcher.
 
 Even a development server with real users runs with `ENVIRONMENT=production`
@@ -36,7 +36,7 @@ sudo env PROD_PROXY_MODE=standalone ./juena prod sandbox-setup
 Use these examples on a dedicated server. Do not start a second gateway on
 port 443 when an existing shared gateway owns it. `PROD_PROXY_MODE` is a launcher
 environment option. After sandbox setup passes, apply the candidate environment
-and run the deployment checks in [the cutover guide](SANDBOX.md#cutover-and-rollback).
+and run the deployment checks in [the cutover guide](../sandbox/SANDBOX.md#cutover-and-rollback).
 Keep the same proxy mode for those commands.
 
 For a different public hostname, update `JUENA_PUBLIC_URL`, `UI_PUBLIC_URL`
@@ -72,14 +72,14 @@ The launcher does not copy source to another directory. As administrator, create
 sudo install -d -m 0700 /etc/juena /etc/juena/saml /etc/juena/tls
 sudo install -d -m 0700 /var/lib/juena-sandbox
 sudo install -d -m 2770 /var/lib/juena-sandbox/workspaces
-sudo install -m 0600 deploy/server.env.example /etc/juena/juena.env
+sudo install -m 0600 deploy/server/server.env.example /etc/juena/juena.env
 ```
 
 The application owns the workspace. OpenSandbox receives copies of each analysis's inputs in a separate staging directory.
 These commands initialize a new host. Do not overwrite an existing environment
 with the example file or reset an installed worker's directory permissions.
 
-For per-user credentials and upgrades, follow [personal API keys](PERSONAL-API-KEYS.md).
+For per-user credentials and upgrades, follow [personal API keys](../sign-in/PERSONAL-API-KEYS.md).
 
 Edit `/etc/juena/juena.env`. Replace all `CHANGE_ME` values. Use distinct random
 hex passwords (`openssl rand -hex 32`) for the databases and a separate stable
@@ -95,7 +95,7 @@ mounts it read-only into nginx:
 - ${JUENA_TLS_DIR:-./.tls}:/etc/nginx/tls:ro
 ```
 
-`deploy/nginx.conf` also sends browser security headers with every response.
+`deploy/server/nginx.conf` also sends browser security headers with every response.
 One of them, `Strict-Transport-Security`, makes browsers refuse plain HTTP and
 certificate warnings for this host name for a year, so renew the certificate
 before it expires: users cannot click past an expired one.
@@ -108,7 +108,7 @@ Place these PEM files in that directory:
 | `/etc/juena/tls/privkey.pem` | Matching private key; protect it with mode 0600 and keep it readable by nginx's master process |
 
 The certificate must cover the actual development hostname. The configured
-container filenames are fixed in `deploy/nginx.conf`:
+container filenames are fixed in `deploy/server/nginx.conf`:
 
 ```nginx
 listen 443 ssl;
@@ -125,7 +125,7 @@ separate from the SAML signing keypair below.
 The default configuration expects a key loadable without an interactive prompt.
 For a passphrase-protected key, place its passphrase on one line in a protected
 `/etc/juena/tls/tls-password` file (mode 0600), and enable the documented line
-in `deploy/nginx.conf`:
+in `deploy/server/nginx.conf`:
 
 ```nginx
 ssl_password_file /etc/nginx/tls/tls-password;
@@ -152,7 +152,7 @@ this template does not configure that alternative.
 
 ## Register SAML authentication
 
-Follow [SAML-IFFLOGIN.md](SAML-IFFLOGIN.md) to agree the public URLs and access
+Follow [SAML-IFFLOGIN.md](../sign-in/SAML-IFFLOGIN.md) to agree the public URLs and access
 scope, install a persistent SP keypair and independently confirmed IdP trust
 certificate, export signed metadata and complete registration. The guide also
 covers metadata publication before app startup and browser acceptance.
@@ -162,6 +162,28 @@ IdP. HTTPS credentials and the SAML signing pair have separate roles. The app
 requires fresh, signed IdP metadata at startup and refreshes it periodically;
 expired metadata blocks SAML operations. Do not copy a fingerprint, certificate
 or registration status from another installation's history.
+
+## Upgrade an existing repository index
+
+Fresh installations can skip this step. For an existing RAG database with
+only `sources` and `chunks`, pause imports and take a verified backup. Keep
+`rag-db` running. Before the first `prod up` or `prod repos-ingest` with this
+release, run the following from the updated chatbot checkout.
+
+```bash
+sudo ./juena prod rag-migrate-definitions
+```
+
+The maintenance job bypasses the startup schema check and reads the indexed
+Git commits in the ingestion volume. It creates the table and fills it in one
+transaction. If a clone or commit is missing, restore it in the `rag-repos`
+volume and retry. A retry rebuilds the definitions from the same revisions.
+The source rows, chunks and embeddings stay unchanged.
+
+Check the reported counts, then use `sudo ./juena prod up` and
+`sudo ./juena prod doctor`. Test a known definition and a semantic question
+before resuming ingestion. Keep the previous image and database backup for
+rollback. An older ingestion job will leave the new table out of date.
 
 ## Initialize and deploy
 
@@ -187,7 +209,7 @@ When `/etc/juena-edge` exists, the launcher merges `docker-compose.shared.yml`,
 keeps the standalone gateway disabled, waits for the app's health checks and
 then activates the installed shared gateway configuration. `prod down` stops
 the JueNA project and retains its volumes; eLabFTW and the shared gateway stay
-running. See [SHARED-PROXY.md](SHARED-PROXY.md) for mode selection and recovery.
+running. See [SHARED-PROXY.md](../shared-proxy/SHARED-PROXY.md) for mode selection and recovery.
 
 Ingestion uses the same image, `config/repositories.yaml`, and named clone cache.
 It starts `rag-db` and `rag-init` automatically. Empty databases receive the pinned
@@ -215,7 +237,7 @@ batches to Blablador, using `alias-qwen3-8b-embeddings` by default. Hugging Face
 supplies tokenizer files for local token counting, not the embedding model or
 an inference service. An anonymous-download warning needs no action if the
 download succeeds. The running chatbot's repository clones are re-pinned after
-ingestion. See [repository maintenance](../HOW-TO-ADD-REPO.md) for details.
+ingestion. See [repository maintenance](../../HOW-TO-ADD-REPO.md) for details.
 
 In `prod doctor`, compare every configured ID with `indexed` and its nonzero
 chunk count. `cloned` only proves files are present. `needs_ingestion=false`
@@ -235,7 +257,7 @@ With the application running, install and check the candidate:
 sudo ./juena prod sandbox-setup
 ```
 
-The installer tests a disposable TIFF comparison before preparing the cutover environment. Follow the [OpenSandbox cutover and rollback procedure](SANDBOX.md#cutover-and-rollback), then verify the serving API:
+The installer tests a disposable TIFF comparison before preparing the cutover environment. Follow the [OpenSandbox cutover and rollback procedure](../sandbox/SANDBOX.md#cutover-and-rollback), then verify the serving API:
 
 ```bash
 sudo ./juena prod doctor
@@ -298,7 +320,7 @@ send a test email**. No email is sent before the settings are saved.
 ## Logs and access
 
 Every production container writes to the host's systemd journal under a fixed
-tag ([deploy/logging/compose.yml](logging/compose.yml)), so its history
+tag ([deploy/logging/compose.yml](../logging/compose.yml)), so its history
 survives `prod up` recreating it. Each line from the API ends with
 `[req=… user=…]`: the request id the browser received as `X-Request-ID`, and
 the signed-in user's id. The Streamlit UI shares the `juena-chatbot` tag and
@@ -380,7 +402,7 @@ ls -l /var/run/docker.sock /etc/juena
 days. The journal is shared by the whole host: agree the limits with the VM
 owner, because they also shorten how long other services' logs are kept.
 Measure the daily volume over a few days (`sudo journalctl --disk-usage`), set
-`SystemMaxUse` in [deploy/logging/journald.conf](logging/journald.conf) to
+`SystemMaxUse` in [deploy/logging/journald.conf](../logging/journald.conf) to
 hold 30 days of everything, then install it:
 
 ```bash
@@ -437,7 +459,7 @@ lines. `systemctl list-timers juena-pre-journald-expiry.timer` shows the
 deletion date.
 
 In shared mode, update the installed edge configuration as described in
-[SHARED-PROXY.md](SHARED-PROXY.md#source-and-installed-settings).
+[SHARED-PROXY.md](../shared-proxy/SHARED-PROXY.md#source-and-installed-settings).
 
 ## Capacity, persistence and rollback
 
@@ -452,7 +474,7 @@ chat Postgres at 512 MiB, RAG at 768 MiB, pgvector at 1 GiB, and gateway at
 requirements. Keep the one-slot setting until workload measurements justify a
 change, schedule ingestion away from heavy interactive execution, and monitor
 peak usage, OOM events and swapping. Tracing remains off in the server template;
-production Langfuse and its port 8443 are described in [LANGFUSE.md](LANGFUSE.md#production-server).
+production Langfuse and its port 8443 are described in [LANGFUSE.md](../langfuse/LANGFUSE.md#production-server).
 
 Back up both databases with compatible `pg_dump` tooling, the artifact and audit
 volumes, workspaces, configuration, the stable identity secret, and SAML keypair.
@@ -472,8 +494,8 @@ back application images or data.
 
 Configure certificate renewal with an nginx reload, disk/log monitoring,
 metadata-refresh alerts, and a real VM reboot test. Use the tracked
-[SAML acceptance checklist](SAML-IFFLOGIN.md#acceptance-checklist) and
-[sandbox rollout checks](SANDBOX.md#cutover-and-rollback).
+[SAML acceptance checklist](../sign-in/SAML-IFFLOGIN.md#acceptance-checklist) and
+[sandbox rollout checks](../sandbox/SANDBOX.md#cutover-and-rollback).
 
 References: [PySAML2 configuration](https://pysaml2.readthedocs.io/en/latest/howto/config.html),
 [Compose readiness ordering](https://docs.docker.com/compose/how-tos/startup-order/).

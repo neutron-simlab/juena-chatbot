@@ -31,7 +31,7 @@ and triggers the same cancellation cleanup on the API.
 
 ## Deployment
 
-Drain foreground replies before changing versions and back up the database. The API creates the additive OpenSandbox admission table. Follow the [provider installation and rollback procedure](SANDBOX.md).
+Drain foreground replies before changing versions and back up the database. The API creates the additive OpenSandbox admission table. Follow the [provider installation and rollback procedure](../sandbox/SANDBOX.md).
 
 ## Acceptance and diagnostics
 

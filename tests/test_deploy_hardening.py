@@ -43,7 +43,7 @@ def _juena_server_block(path: Path) -> str:
     return matching[0]
 
 
-@pytest.mark.parametrize("config", ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
+@pytest.mark.parametrize("config", ["deploy/server/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
 def test_the_gateway_sends_the_browser_security_headers(config: str) -> None:
     block = _juena_server_block(ROOT / config)
 
@@ -53,7 +53,7 @@ def test_the_gateway_sends_the_browser_security_headers(config: str) -> None:
     assert re.search(r"server_tokens\s+off;", block)
 
 
-@pytest.mark.parametrize("config", ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
+@pytest.mark.parametrize("config", ["deploy/server/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
 def test_no_location_drops_the_inherited_headers(config: str) -> None:
     """nginx inherits `add_header` only into a block that has none of its own."""
 
@@ -101,7 +101,7 @@ def test_the_app_container_cannot_gain_privileges() -> None:
 # ---------------------------------------------------------------------------
 
 JUENA_GATEWAYS = [
-    "deploy/nginx.conf",
+    "deploy/server/nginx.conf",
     "deploy/shared-proxy/nginx.with-juena.conf",
     "deploy/shared-proxy/nginx.metadata.conf",
 ]
@@ -143,7 +143,7 @@ def test_juena_is_logged_in_that_format_without_request_errors(config: str) -> N
         assert "access_log" not in location and "error_log" not in location, location
 
 
-@pytest.mark.parametrize("config", ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
+@pytest.mark.parametrize("config", ["deploy/server/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
 def test_the_gateway_replaces_the_forwarded_address(config: str) -> None:
     """The app trusts the first forwarded address; a client must not choose it."""
 

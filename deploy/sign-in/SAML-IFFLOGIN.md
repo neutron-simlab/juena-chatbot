@@ -6,8 +6,8 @@ Examples use `juena.example.org`; replace it with the approved hostname.
 Keep real hostnames, administrator correspondence, certificate fingerprints and
 acceptance results in private deployment records under ignored `DOCS/`.
 
-See [SERVER.md](SERVER.md) for host preparation and
-[TROUBLESHOOTING.md](TROUBLESHOOTING.md#ifflogin-returns-401-at-authacs) for ACS
+See [SERVER.md](../server/SERVER.md) for host preparation and
+[TROUBLESHOOTING.md](../server/TROUBLESHOOTING.md#ifflogin-returns-401-at-authacs) for ACS
 validation failures. Do not use the local authentication bypass on a server.
 
 ## 1. Agree the registration details
@@ -144,7 +144,7 @@ digests. Do not reformat signed XML: whitespace changes can invalidate it.
 Supply the verified XML and authenticate the SP public key through the agreed
 registration channel. If the IdP requires the HTTPS URL before activation,
 serve only the verified XML at `/auth/metadata` using a temporary HTTPS
-publisher. The [shared-gateway guide](SHARED-PROXY.md#metadata-before-app-startup)
+publisher. The [shared-gateway guide](../shared-proxy/SHARED-PROXY.md#metadata-before-app-startup)
 describes the provided metadata-only overlay; on a dedicated host use an
 equivalent temporary HTTPS route. Mount only public XML into the publisher,
 not the SAML private key. Confirm registration before expecting login to work.

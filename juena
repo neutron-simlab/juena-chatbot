@@ -3,7 +3,7 @@
 # JüNA development and production commands.
 #
 # These wrap the commands already documented in README.md, HOW-TO-ADD-REPO.md
-# and deploy/SAML-IFFLOGIN.md -- nothing here does anything those files do not.
+# and deploy/sign-in/SAML-IFFLOGIN.md -- nothing here does anything those files do not.
 # Server operations use `prod <command>` and a separate env file.
 #
 # Run `juena help` for the command list, `juena install` to put it on PATH.
@@ -233,7 +233,7 @@ cmd_ui() { ## Run the Streamlit UI natively on :9501
 cmd_page() { ## Run the React page on :5173 with live reload, against the API on :8080
     export API_PORT
     [ -d frontend/node_modules ] || npm --prefix frontend ci
-    echo "The API must run with JUENA_PUBLIC_URL=http://localhost:5173 (see deploy/LOCAL-DEVELOPMENT.md)."
+    echo "The API must run with JUENA_PUBLIC_URL=http://localhost:5173 (see deploy/local/LOCAL-DEVELOPMENT.md)."
     npm --prefix frontend run dev -- "$@"
 }
 
@@ -321,8 +321,28 @@ cmd_repos_ingest() { ## Ingest selected repository IDs (all by default), then re
     ingest_repositories "$@"
 }
 
+# The new rag-init refuses an old database. Run only the maintenance job
+# against the already running rag-db, using the same clones as ingestion.
+migrate_rag_definitions() {
+    "${COMPOSE_INGEST[@]}" run --rm --build --no-deps -T --entrypoint python "$@" \
+        rag-ingest -m juena.deployment.rag_migrate
+}
+
+cmd_rag_migrate_definitions() { ## Add code definitions without re-embedding. Use --local-clones for data/repos
+    require_env
+    COMPOSE_INGEST=("${COMPOSE_DEV[@]}")
+    if [ "$#" -eq 0 ]; then
+        migrate_rag_definitions
+    elif [ "$#" -eq 1 ] && [ "$1" = --local-clones ]; then
+        [ -d "$REPO_ROOT/data/repos" ] || die "Missing data/repos"
+        migrate_rag_definitions --volume "$REPO_ROOT/data/repos:/data/rag-repos:ro"
+    else
+        die "usage: juena rag-migrate-definitions [--local-clones]"
+    fi
+}
+
 # ---------------------------------------------------------------------------
-# Langfuse, the self-hosted tracing UI (deploy/langfuse/, deploy/LANGFUSE.md)
+# Langfuse, the self-hosted tracing UI (deploy/langfuse/, deploy/langfuse/LANGFUSE.md)
 # ---------------------------------------------------------------------------
 #
 # Started on its own and left running: `juena down` does not touch it, so the
@@ -467,7 +487,7 @@ stage = next((v for v in service["volumes"] if v["target"] == "/sandbox-selected
 if stage.get("type") != "bind" or stage.get("source") != env.get("OPENSANDBOX_HOST_STAGING_ROOT"):
     missing.append("OPENSANDBOX_HOST_STAGING_ROOT (absolute shared staging directory)")
 if missing:
-    sys.exit("SANDBOX_ENABLED=true requires a configured OpenSandbox service. Set " + ", ".join(missing) + " in .env. See deploy/SANDBOX.md.")
+    sys.exit("SANDBOX_ENABLED=true requires a configured OpenSandbox service. Set " + ", ".join(missing) + " in .env. See deploy/sandbox/SANDBOX.md.")
 '
     ;;
     esac
@@ -679,10 +699,10 @@ configure_shared_gateway() {
     COMPOSE_EDGE=(docker compose -p juena-edge -f "$PROD_EDGE_DIR/compose.yml")
     COMPOSE_EDGE_FULL=("${COMPOSE_EDGE[@]}" -f "$PROD_EDGE_DIR/compose.juena.yml")
     if [ -f "$PROD_LANGFUSE_ENV_FILE" ]; then
-        [ -r "$PROD_EDGE_DIR/compose.langfuse.yml" ] || die "install the Langfuse gateway overlay (deploy/SHARED-PROXY.md)"
+        [ -r "$PROD_EDGE_DIR/compose.langfuse.yml" ] || die "install the Langfuse gateway overlay (deploy/shared-proxy/SHARED-PROXY.md)"
         for include in shared-server juena-cookie; do
             grep -Eq "^[[:space:]]*include[[:space:]]+/etc/nginx/juena-langfuse/$include\\*\\.conf;" "$PROD_EDGE_DIR/nginx.with-juena.conf" \
-                || die "install the $include include in the shared gateway (deploy/SHARED-PROXY.md)"
+                || die "install the $include include in the shared gateway (deploy/shared-proxy/SHARED-PROXY.md)"
         done
         COMPOSE_EDGE_FULL+=(-f "$PROD_EDGE_DIR/compose.langfuse.yml")
     fi
@@ -851,7 +871,7 @@ cmd_prod_reset_chat() { ## DESTROYS chat database, then deploys this checkout. N
         && [ "$(production_setting AUTH_DEV_BYPASS false)" = false ] \
         || die "reset-chat requires production with IFFLogin authentication"
     if [ "$PROD_PROXY_MODE" = shared ]; then configure_shared_gateway; fi
-    source "$REPO_ROOT/deploy/sandbox-production.sh"
+    source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
         production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
     fi
@@ -900,7 +920,7 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
     if [ -f "$PROD_LANGFUSE_ENV_FILE" ] || [ "$(production_setting LANGFUSE_TRACING false)" = true ]; then
         ensure_tracing_network "$PROD_TRACING_NETWORK"
     fi
-    source "$REPO_ROOT/deploy/sandbox-production.sh"
+    source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
         production_sandbox_installed || die "run './juena prod sandbox-setup' before enabling sandbox execution"
     fi
@@ -926,7 +946,7 @@ cmd_prod_up() { ## Build/start production; enable shared routing after app healt
 
 cmd_prod_down() { ## Stop the server Compose project, retaining its volumes
     configure_production_compose
-    source "$REPO_ROOT/deploy/sandbox-production.sh"
+    source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
     "${COMPOSE_PROD[@]}" down "$@"
 }
 
@@ -1186,7 +1206,7 @@ cmd_prod_health() { ## Check public HTTPS API and UI health
 cmd_prod_doctor() { ## Report live RAG contents and sandbox readiness without secrets
     configure_production_compose
     if [ "$(production_setting SANDBOX_ENABLED false)" = true ]; then
-        source "$REPO_ROOT/deploy/sandbox-production.sh"
+        source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
         production_sandbox_installed || die "OpenSandbox service unavailable; see prod sandbox-setup"
         analysis_user podman info --format 'OCI runtime {{.Host.OCIRuntime.Name}}, rootless {{.Host.Security.Rootless}}'
         analysis_user podman image inspect --format 'Scientific image {{.Id}}' "$(production_setting OPENSANDBOX_IMAGE)"
@@ -1196,18 +1216,18 @@ cmd_prod_doctor() { ## Report live RAG contents and sandbox readiness without se
 
 cmd_prod_sandbox_setup() { ## Install the private OpenSandbox service and verify selected-file analysis
     configure_production_compose
-    source "$REPO_ROOT/deploy/sandbox-production.sh"
+    source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
     setup_production_sandbox
 }
 
 cmd_prod_sandbox_test() { ## Check TIFF comparison, script execution and artifact downloads
     configure_production_compose
-    source "$REPO_ROOT/deploy/sandbox-production.sh"
+    source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
     production_sandbox_check
 }
 
 cmd_prod_sandbox_logs() { ## Show the OpenSandbox service journal
-    source "$REPO_ROOT/deploy/sandbox-production.sh"
+    source "$REPO_ROOT/deploy/sandbox/sandbox-production.sh"
     journalctl -u juena-opensandbox.service --no-pager --full -n 100 "$@"
 }
 
@@ -1215,6 +1235,13 @@ cmd_prod_repos_ingest() { ## Ingest with the server environment, then re-pin run
     configure_production_compose
     COMPOSE_INGEST=("${COMPOSE_PROD[@]}")
     ingest_repositories "$@"
+}
+
+cmd_prod_rag_migrate_definitions() { ## Add code definitions to the running server RAG database
+    [ "$#" -eq 0 ] || die "usage: juena prod rag-migrate-definitions"
+    configure_production_compose
+    COMPOSE_INGEST=("${COMPOSE_PROD[@]}")
+    migrate_rag_definitions
 }
 
 # ---------------------------------------------------------------------------

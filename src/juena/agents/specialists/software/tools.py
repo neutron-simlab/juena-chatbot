@@ -44,7 +44,8 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
         "Use search_docs_local or search_code_semantic for repository discovery."
     ),
     "write_file": (
-        "Create result files under `/workspace/outputs`; use `/workspace/.scratch` for disposable scripts. Write to "
+        "Create result files under `/workspace/outputs`; use `/workspace/.scratch` for scripts, which the application "
+        "keeps for the scientist after a successful command runs them. Write to "
         "`/findings/<topic>.md` only when the objective asks you to record findings; "
         "otherwise the report is the result. `/repos`, `/skills`, and `/inputs` "
         "are read-only."

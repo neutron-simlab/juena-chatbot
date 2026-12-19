@@ -4,7 +4,7 @@ Use this topology when JüNA and another application, such as eLabFTW, share
 one host and port 443. An independent `juena-edge` Compose project routes by
 hostname over an external Docker network. Each application's databases stay
 on its private network. For a dedicated JüNA server, use the standalone gateway
-in [SERVER.md](SERVER.md); no shared project is needed.
+in [SERVER.md](../server/SERVER.md); no shared project is needed.
 
 All domains and certificate paths in `shared-proxy/` are examples. Keep actual
 host mappings, migration commands, backup locations and acceptance results in
@@ -69,7 +69,7 @@ Recreating the independent gateway briefly interrupts all applications it serves
 ## Metadata before app startup
 
 When the IdP requires a public metadata URL before registration, follow the
-[offline SAML export workflow](SAML-IFFLOGIN.md#4-export-and-register-sp-metadata).
+[offline SAML export workflow](../sign-in/SAML-IFFLOGIN.md#4-export-and-register-sp-metadata).
 After verifying the XML signature, install the public document at
 `/etc/juena/sp-metadata/sp.xml` and select the metadata-only overlay:
 
@@ -156,7 +156,7 @@ JueNA server block's `access_log` and `error_log` lines into the installed
 `nginx.with-juena.conf` and `nginx.metadata.conf`, and the `logging:` block
 (journald, tag `juena-edge`) into the installed `compose.yml`. The edge then
 writes to the host journal, eLabFTW's lines included: agree this with
-eLabFTW's owner, and read [SERVER.md](SERVER.md#logs-and-access) first. The
+eLabFTW's owner, and read [SERVER.md](../server/SERVER.md#logs-and-access) first. The
 logging change takes effect when the edge container is recreated.
 
 ### Optional production Langfuse gateway
@@ -210,7 +210,7 @@ These `exec`/`logs` commands address the running edge container. For `up` or
 base-only recreation removes JüNA routing. Test both public hostnames after
 changes and preserve the previous installed configuration for recovery.
 
-Use [application troubleshooting](TROUBLESHOOTING.md) for SAML, RAG and worker
+Use [application troubleshooting](../server/TROUBLESHOOTING.md) for SAML, RAG and worker
 failures. Their fixes apply to both gateway modes. Record actual login/logout,
 repository catalogue and plot-delivery results using the
-[deployment record checklist](BUILD-RECORD.md#record-runtime-acceptance).
+[deployment record checklist](../server/BUILD-RECORD.md#record-runtime-acceptance).

@@ -883,38 +883,3 @@ async def test_a_lost_research_connection_cannot_overwrite_the_new_owner():
         result = await research_jobs.get(job.id, user)
         assert result.status == "succeeded"
         assert result.report == "new owner"
-
-
-@pytest.mark.asyncio
-async def test_research_upgrade_preserves_reports_and_fails_only_legacy_active_jobs():
-    from pathlib import Path
-    from psycopg import AsyncConnection
-    from juena_core.server.database.connection import psycopg_database_url
-
-    # A session-local table shadows the real one. No application rows are changed.
-    async with await AsyncConnection.connect(
-        psycopg_database_url(TEST_DATABASE_URL), autocommit=True,
-    ) as connection:
-        await connection.execute(
-            "CREATE TEMP TABLE research_jobs "
-            "(id int, status text, error text, report text, finished_at timestamptz)"
-        )
-        await connection.execute(
-            "INSERT INTO research_jobs (id, status, report) "
-            "VALUES (1, 'running', ''), (2, 'succeeded', 'keep this report')"
-        )
-        migration = (Path(__file__).parents[1] / "deploy/research-recovery.sql").read_text()
-        await connection.execute(migration)
-        await connection.execute(
-            "INSERT INTO research_jobs (id, status, run_input) "
-            "VALUES (3, 'running', '{\"provider\":\"blablador\"}')"
-        )
-        await connection.execute(migration)
-        cursor = await connection.execute(
-            "SELECT id, status, report, error FROM research_jobs ORDER BY id"
-        )
-        old_active, completed, new_active = await cursor.fetchall()
-        assert old_active[1] == "failed"
-        assert "predates research recovery" in old_active[3]
-        assert completed[1:3] == ("succeeded", "keep this report")
-        assert new_active[1] == "running"

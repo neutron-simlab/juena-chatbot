@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from juena_rag.store.base import SourceNotFound
 
 from juena.indexing.rag_index import RagVectorIndex, _as_chatbot_hit, _matches
 from juena.tools.repo_search import _serialize_vector_hit
@@ -33,6 +34,7 @@ class FakeHit:
     chunk_id: str = "abc123"
     source_id: str = "jscatter"
     source_uri: str | None = "src/jscatter/dataarray.py"
+    language: str = "python"
     chunk_index: int = 7
     distance: float = 0.25
     text: str = "def fit(self):"
@@ -98,17 +100,43 @@ def test_a_hit_carries_every_key_the_tools_read(key):
     assert key in _as_chatbot_hit(FakeHit())
 
 
+def test_definition_lookup_requires_and_preserves_repository_scope(index):
+    assert index.definitions("jscatter", ["guinier"]) is None
+    index._scope = frozenset({"jscatter"})
+    requests = []
+
+    def lookup(names, *, sources):
+        requests.append((names, sources))
+        return [SimpleNamespace(source_id=repo) for repo in ["jscatter", "other"]]
+
+    index._store.definitions = lookup
+    assert index.definitions("other", ["guinier"]) == []
+    assert index.definitions("jscatter", []) == []
+    hits = index.definitions("jscatter", ["guinier"])
+    assert requests == [(["guinier"], ["jscatter"])]
+    assert [hit.source_id for hit in hits] == ["jscatter"]
+
+
 def test_a_hit_survives_the_tools_own_serialiser():
     hit = _as_chatbot_hit(FakeHit())
 
     serialised = _serialize_vector_hit(hit["repo_id"], hit)
 
     assert serialised["path"] == "/repos/jscatter/src/jscatter/dataarray.py"
+    assert serialised["language"] == "python"
     assert serialised["content"] == "def fit(self):"
     assert serialised["distance"] == 0.25
     # Left out: the model never used them and they were a third of the payload.
     for gone in ("id", "file_path", "chunk_index", "start_index", "end_index", "char_count"):
         assert gone not in serialised
+
+
+def test_older_server_without_definitions_uses_git_fallback(index):
+    def missing_endpoint(*args, **kwargs):
+        raise SourceNotFound("Not Found")
+
+    index._store.definitions = missing_endpoint
+    assert index.definitions("jscatter", ["guinier"]) is None
 
 
 def test_the_locator_fields_are_added_and_not_substituted():

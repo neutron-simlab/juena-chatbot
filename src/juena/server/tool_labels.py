@@ -48,6 +48,11 @@ def _task(args: dict[str, Any]) -> str:
 
 JUENA_TOOL_LABELS: dict[str, ToolLabel] = {
     "task": _task,
+    "research_repository": lambda args: f"Locate a definition in {code(args.get('repo'))}",
+    "verify_call": lambda args: f"Trace a Python call in {code(args.get('repo'))}",
+    "inspect_data": lambda args: "Check curve data and uncertainties",
+    "plot_data": lambda args: "Plot the curve with error bars",
+    "fit_data": lambda args: "Fit curves with a shared radius" if args.get("shared_rg") else "Fit curve data",
     "analyze_tiff": lambda args: f"Analyze detector TIFFs: {short(args.get('operation'))}",
     "search_code_semantic": lambda args: describe(
         f"Search the code of {_repo(args)}", quote(args.get("query")), sep=": "

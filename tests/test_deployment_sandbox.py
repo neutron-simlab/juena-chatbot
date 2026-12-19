@@ -7,7 +7,7 @@ from unittest.mock import patch
 from juena.deployment.doctor import sandbox_report
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / "deploy/sandbox-production.sh"
+HELPER = ROOT / "deploy/sandbox/sandbox-production.sh"
 
 
 def _shell(script):

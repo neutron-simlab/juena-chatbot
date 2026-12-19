@@ -114,7 +114,7 @@ def test_gateway_routes_every_application_api_path():
     """New API endpoints must not silently fall through to Streamlit."""
     from juena.server.service import app
 
-    nginx = (ROOT / "deploy/nginx.conf").read_text()
+    nginx = (ROOT / "deploy/server/nginx.conf").read_text()
     patterns = [re.compile(pattern) for pattern in re.findall(r"location ~ (\S+) \{", nginx)]
     ui_prefixes = re.findall(r"location \^~ (\S+) \{\s+proxy_pass http://\$backend:9501;", nginx)
 

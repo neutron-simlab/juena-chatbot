@@ -97,7 +97,7 @@ async def test_the_page_is_served_and_checked_for_updates_before_reuse(built_pag
     assert gone.status_code == 404
 
 
-@pytest.mark.parametrize("config", ["deploy/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
+@pytest.mark.parametrize("config", ["deploy/server/nginx.conf", "deploy/shared-proxy/nginx.with-juena.conf"])
 def test_both_gateways_show_the_page_at_the_home_address(config: str) -> None:
     text = (ROOT / config).read_text()
     page = re.search(r"location ~ (\S+) \{\s+rewrite \^ /next\$uri break;\s+proxy_pass http://\$(?:juena_)?backend:8080;", text)

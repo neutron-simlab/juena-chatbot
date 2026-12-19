@@ -43,6 +43,7 @@ COPY src/juena/tools/analysis/ /opt/juena-tools/analysis/
 # Then remove installers from the runtime environment.
 RUN python -c "import pathlib, shutil; import jscatter; assert jscatter.version == '1.9.0.1'; assert shutil.which('gracebat'); plot = jscatter.GracePlot(headless=True); plot.save('/tmp/grace-smoke.png'); plot.exit(); assert plot.grace.wait(timeout=30) == 0; assert pathlib.Path('/tmp/grace-smoke.png').stat().st_size > 0" \
     && python -c "from analysis.tiff import execute_request" \
+    && python -c "from analysis.sans import execute_request; from analysis.fitting import fit_curves" \
     && python -c "import numpy as np, tifffile, imagecodecs; assert tifffile.__version__ == '2025.5.10'; assert imagecodecs.__version__ == '2025.3.30'; a = np.array([[0, 65535]], dtype=np.uint16); tifffile.imwrite('/tmp/tiff-smoke.tif', a, compression='lzw'); np.testing.assert_array_equal(tifffile.imread('/tmp/tiff-smoke.tif'), a)" \
     && rm -f /tmp/tiff-smoke.tif \
     && rm -f /tmp/grace-smoke.png \

@@ -60,6 +60,7 @@ dev = [
     "imagecodecs==2025.3.30",
     "matplotlib==3.10.8",
     "numpy==2.4.2",
+    "scipy",
     "aiosmtpd>=1.4.6",
 ]
 
@@ -73,7 +74,7 @@ juena-core = { git = "https://github.com/neutron-simlab/juena-core.git", rev = "
 # PyPI's Linux torch wheels bundle CUDA (several GB); the server runs on CPU.
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
-juena-rag = { git = "https://github.com/neutron-simlab/juena-rag.git", rev = "db98edd752967a48ef49fd61f7ee53ad47bcc23c" }
+juena-rag = { git = "https://github.com/neutron-simlab/juena-rag.git", rev = "ffffbe18d9a76c2f69d24c05e769181f2bddf155" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/juena"]

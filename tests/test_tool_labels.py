@@ -8,6 +8,8 @@ from juena.server.tool_labels import JUENA_TOOL_LABELS
 from juena.tools.repo_search import build_code_chat_tools
 from juena.tools.research import build_research_tools
 from juena.tools.detector import analyze_tiff
+from juena.tools.sans import fit_data, inspect_data, plot_data
+from juena.tools.source_research import build_source_tools
 
 
 def test_every_label_names_a_tool_juena_builds() -> None:
@@ -16,6 +18,8 @@ def test_every_label_names_a_tool_juena_builds() -> None:
     built |= {tool.name for tool in build_research_tools(["software-specialist"])}
     built.update(("tavily_search", "tavily_extract"))
     built.add(analyze_tiff.name)
+    built.update(tool.name for tool in build_source_tools(None, None, None))
+    built.update(tool.name for tool in (inspect_data, plot_data, fit_data))
     built.update(spec.name for spec in ToolStrategy(SpecialistReport).schema_specs)
     built.update(DEFAULT_TOOL_LABELS)  # core's own tools, which a label here may reword
 
@@ -26,6 +30,9 @@ def test_juena_tools_read_as_actions() -> None:
     def line(name: str, **args) -> str:
         return describe_tool_call(name, args, JUENA_TOOL_LABELS)
 
+    assert line("research_repository", repo="sasmodels") == "Locate a definition in `sasmodels`"
+    assert line("verify_call", repo="mdanse") == "Trace a Python call in `mdanse`"
+    assert line("fit_data", shared_rg=True) == "Fit curves with a shared radius"
     assert line("search_code_semantic", repo_id="jscatter", query="sphere form factor") == (
         "Search the code of `jscatter`: “sphere form factor”"
     )

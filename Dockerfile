@@ -34,6 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 JUENA_APP_ROOT=/app
 COPY --from=build /app/.venv /app/.venv
+# Both the migration and the chatbot verify code without a runtime download.
+RUN python -c "from tree_sitter_language_pack import download; download(['c', 'cpp', 'fortran'])"
 COPY --from=build /opt/docling-models /opt/docling-models
 COPY --from=page /page/dist ./frontend/dist
 COPY app/ ./app/

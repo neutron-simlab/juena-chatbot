@@ -16,7 +16,7 @@ before a pause, a cancellation or a failure fails the item. Per question,
 Langfuse then holds an experiment trace with the answer and the tool calls
 JüNA made, in the same session as JüNA's own full trace, plus the scores
 computed here. An LLM judge and team labels are added in Langfuse
-(deploy/LANGFUSE.md, "Evaluation").
+(deploy/langfuse/LANGFUSE.md, "Evaluation").
 
 Usage: python scripts/eval_run.py [--check] [--limit N] [--run-name NAME] [DATASET]
 """

@@ -22,6 +22,7 @@ from juena_core.agents.specialist_runtime import (
     has_authored_skills,
     load_markdown,
 )
+from juena.agents.specialists.software.kept_scripts import keep_scripts
 from juena.agents.specialists.software.tools import (
     FILESYSTEM_TOOL_DESCRIPTIONS,
     build_tools,
@@ -34,6 +35,8 @@ from juena_core.sandbox.middleware import SandboxExecutionMiddleware
 from juena_core.sandbox.runtime import build_sandbox_backend, sandbox_enabled
 from juena.sandbox.software import repository_software_prompt
 from juena.tools.detector import analyze_tiff
+from juena.tools.sans import fit_data, inspect_data, plot_data
+from juena.tools.source_research import build_source_tools
 
 SOFTWARE_SPECIALIST_NAME = "software-specialist"
 SOFTWARE_SPECIALIST_DESCRIPTION = (
@@ -43,7 +46,7 @@ SOFTWARE_SPECIALIST_DESCRIPTION = (
     "**It owns every question about JueNA's indexed repositories** -- which ones exist, "
     "what each is for, what is searchable -- including when the question also names "
     "neutron science, because it holds the only tools that can answer it. "
-    "Delegate Python or shell execution, calculations, plots, and generated files here; "
+    "Delegate Python or shell execution, calculations, data fitting, plots, and generated files here; "
     "inspect uploaded detector TIFFs with the TIFF skill, including previews, histograms, "
     "region statistics, and frame comparisons; "
     "when the sandbox is enabled, this specialist can execute them automatically in isolation."
@@ -92,6 +95,22 @@ def build_software_prompt(
             "state when an answer requires external verification."
         )
     )
+    if has_repo_research and not unattended:
+        repo_status += (
+            "\n- To locate a Python, C, C++ or Fortran declaration or signature, start with "
+            "`research_repository` alone. Keep the full question in `query`. If known, give "
+            "the exact name separately in `symbol`, preferably qualified like `Job.step`. "
+            "For a name shared by several files, include the model or file in `query`."
+            "\n- For direct calls between Python files use `verify_call` with the exact "
+            "`caller` and describe the operation in `query`. A caller may use several functions."
+            "\n- Group independent lookups together. Both tools check the indexed commit "
+            "and search by meaning when needed. Never pair a lookup with a second search "
+            "for the same fact. If the result matches, cite its name, path and line number "
+            "and finish without reopening the file. Include all parameters when quoting a "
+            "multiline signature. Read more only if evidence is missing, such as a parameter "
+            "cut off in the excerpt or the implementation behind a declaration."
+        )
+    can_execute = sandbox_enabled() and not unattended
     execution_status = (
         "Sandboxed Python and shell execution is available. Write generated plots as PNG "
         "files under `/workspace/outputs`. Save reusable scripts and requested result files "
@@ -101,7 +120,7 @@ def build_software_prompt(
         "or print those files. Never attempt package installation or network access. "
         f"One command may run for at most {settings().EXECUTE_TIMEOUT_SECONDS} seconds; "
         "the `execute` tool rejects a larger `timeout`."
-        if sandbox_enabled() and not unattended
+        if can_execute
         else "Sandboxed execution is unavailable. Do not claim to run Python or generate plots."
     )
     capabilities = (
@@ -110,6 +129,8 @@ def build_software_prompt(
         + (f"- {context7_status}\n" if has_context7 is not None else "")
         + f"- {execution_status}\n"
     )
+    if can_execute:
+        capabilities += "\n" + load_markdown("juena.agents.specialists.software", "FITTING.md")
     if not unattended:
         return capabilities
     return f"{capabilities}\n## Running unattended\n\n{UNATTENDED_NOTICE}\n"
@@ -183,8 +204,13 @@ def build_software_specialist(
     )
     if not unattended:
         specialist_tools.append(build_ask_user_tool(SOFTWARE_SPECIALIST_NAME))
+        if has_repo_research:
+            selector = build_chat_model(
+                provider=SOFTWARE_SPECIALIST_PROVIDER, model="alias-fast", max_tokens=1024, max_retries=0
+            )
+            specialist_tools.extend(build_source_tools(repo_manager, vector_index, selector))
     if can_execute:
-        specialist_tools.append(analyze_tiff)
+        specialist_tools.extend([analyze_tiff, inspect_data, plot_data, fit_data])
     middleware = build_specialist_middleware(
         backend=backend,
         summarizer_model=summarizer_model,
@@ -202,6 +228,9 @@ def build_software_specialist(
         # Background jobs keep their own budget; levels are per message.
         levels=None if unattended else SPECIALIST_LEVELS,
     )
+    if can_execute:
+        # First, so it sees whether a command succeeded; the sandbox deletes scripts after the answer.
+        middleware = [keep_scripts(backend), *middleware]
     if context7_tools:
         middleware = [PersonalToolsMiddleware("context7", ("resolve-library-id", "query-docs")), *middleware]
     runnable = create_agent(
