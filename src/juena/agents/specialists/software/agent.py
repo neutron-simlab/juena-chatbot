@@ -97,12 +97,18 @@ def build_software_prompt(
     )
     if has_repo_research and not unattended:
         repo_status += (
-            " For Python definition questions start with one `research_repository` call per "
-            "question. For direct cross-file calls use `verify_call` with the exact caller. "
-            "These tools retrieve from the index and check the indexed revision. Check the "
-            "match and cite the returned paths and line numbers. A matching record suffices "
-            "for that declaration or static call. Do not reopen it. A declaration alone cannot "
-            "establish behavior. Use ordinary retrieval for formulas, documentation or gaps."
+            "\n- To locate a Python, C, C++ or Fortran declaration or signature, start with "
+            "`research_repository` alone. Keep the full question in `query`. If known, give "
+            "the exact name separately in `symbol`, preferably qualified like `Job.step`. "
+            "For a name shared by several files, include the model or file in `query`."
+            "\n- For direct calls between Python files use `verify_call` with the exact "
+            "`caller` and describe the operation in `query`. A caller may use several functions."
+            "\n- Group independent lookups together. Both tools check the indexed commit "
+            "and search by meaning when needed. Never pair a lookup with a second search "
+            "for the same fact. If the result matches, cite its name, path and line number "
+            "and finish without reopening the file. Include all parameters when quoting a "
+            "multiline signature. Read more only if evidence is missing, such as a parameter "
+            "cut off in the excerpt or the implementation behind a declaration."
         )
     can_execute = sandbox_enabled() and not unattended
     execution_status = (

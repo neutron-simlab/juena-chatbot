@@ -119,9 +119,8 @@ def _serialize_vector_hit(repo_id: str, hit: dict) -> dict:
         "distance": None if distance is None else round(float(distance), 3),
     }
 
-    # Only present on chunks that have them, and added rather than defaulted so
-    # a hit without a line range does not grow three null keys to read past.
-    for locator in ("start_line", "end_line", "symbol"):
+    # Omit missing fields to keep the model's search results compact.
+    for locator in ("language", "start_line", "end_line", "symbol"):
         value = hit.get(locator)
         if value is not None:
             serialised[locator] = value
@@ -249,10 +248,9 @@ def build_code_chat_tools(
         query: str,
         n_results: int = 5,
     ) -> str:
-        """Default search tool -- semantic embedding search over the indexed
-        repositories' code and docs.
+        """Search indexed code and docs for implementation details and examples.
 
-        Use this as the primary search for repository content questions. It matches
+        Prefer a dedicated declaration lookup for a name, location or signature. This search matches
         on meaning, so it is strong for conceptual queries ("how does
         authentication work?") and approximate symbol lookups, but it is NOT
         exact-string search. Start with 3-5 hits scoped to the named repository;

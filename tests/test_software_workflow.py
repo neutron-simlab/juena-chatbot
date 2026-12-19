@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -88,6 +88,16 @@ def repo(tmp_path):
         "from .lib import calculate as run\ndef shadow(run):\n    return run(1)\n"
     )
     (tmp_path / "link.py").symlink_to(module)
+    (tmp_path / "sphere.c").write_text("double Fq(double q) { return q * q; }\n")
+    (tmp_path / "kernel.c").write_text(
+        "static\ndouble kernel(double radius,\n              double thickness,\n"
+        "              double density)\n{ return density; }\n"
+    )
+    (tmp_path / "example.py").write_text('def Fq(q):\n    """Example amplitude."""\n    return q\n')
+    (tmp_path / "model.cpp").write_text("namespace Model {\nint size() { return 3; }\n}\n")
+    (tmp_path / "integral.f90").write_text(
+        "module Maths\ncontains\nsubroutine Integrate()\nend subroutine Integrate\nend module Maths\n"
+    )
     git("add", ".")
     git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "Indexed")
     rev = git("rev-parse", "HEAD")
@@ -97,6 +107,7 @@ def repo(tmp_path):
     )
     index = SimpleNamespace(
         indexed_revisions=lambda: {"sample": rev},
+        definitions=lambda repo, names: [],
         search=lambda repo, query, n_results, chunk_kinds: [{"file_path": "lib.py"}],
     )
     return manager, index, rev
@@ -149,13 +160,178 @@ async def test_names_in_the_question_find_their_files_when_search_misses_them(re
     selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="0")))
     definition, link = build_source_tools(manager, index, selector)
     # Meaning-based search ranked only a data file; the spelled-out names still lead to the code.
-    index.search = lambda *a, **kw: [{"file_path": "data.txt"}]
+    def lookup(repo, names):
+        assert repo == "sample" and len(names) <= 8
+        if "Job.step" in names:
+            assert names == ["Job.step"]
+        paths = {"Job.step": "job.py", "calculate": "lib.py", "changed": "lib.py"}
+        return [
+            SimpleNamespace(source_uri=paths[name], language="python",
+                            dotted=name, name=name.split(".")[-1],
+                            start_line=3 if name == "Job.step" else 1,
+                            end_line=4 if name == "Job.step" else 2,
+                            revision="b" * 40 if name == "changed" else rev)
+            for name in names if name in paths
+        ]
+
+    index.definitions = lookup
+    def search(repo, query, n_results, chunk_kinds):
+        assert query == "changed" and chunk_kinds == ["code_block"]
+        return [{"file_path": "data.txt"}]
+
+    index.search = search
     found = json.loads(await link.ainvoke({"repo": "sample", "query": "Job.step"}))
     assert (found["caller_path"], found["symbol"], found["revision"]) == ("/repos/sample/job.py", "calculate", rev)
+    method = json.loads(await definition.ainvoke({"repo": "sample", "query": "Job.step"}))
+    assert (method["symbol"], method["start_line"]) == ("Job.step", 3)
     found = json.loads(await definition.ainvoke({"repo": "sample", "query": "calculate"}))
     assert (found["path"], found["start_line"]) == ("/repos/sample/lib.py", 1)
     # `changed` was written after the indexed commit, so it is not evidence.
     assert "No matching" in await definition.ainvoke({"repo": "sample", "query": "changed"})
+    # Only the call question needs the selector. Both exact declarations are verified locally.
+    assert selector.ainvoke.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,path,symbol,first,last", [
+    ("python", "job.py", "Job.step", 3, 4),
+    ("c", "sphere.c", "Fq", 1, 1),
+    ("c", "kernel.c", "kernel", 1, 5),
+    ("cpp", "model.cpp", "Model.size", 2, 2),
+    ("fortran", "integral.f90", "Maths.Integrate", 3, 5),
+])
+async def test_explicit_definition_needs_neither_embedding_nor_model(repo, language, path, symbol, first, last):
+    manager, index, revision = repo
+    hit = SimpleNamespace(
+        source_uri=path, revision=revision, language=language, dotted=symbol,
+        name=symbol.split(".")[-1], start_line=first, end_line=last,
+    )
+    index.definitions = Mock(return_value=[hit])
+    index.search = Mock(side_effect=AssertionError("unexpected semantic search"))
+    selector = SimpleNamespace(ainvoke=AsyncMock())
+    definition, _ = build_source_tools(manager, index, selector)
+    result = json.loads(await definition.ainvoke(
+        {"repo": "sample", "query": "Where is this declared?", "symbol": symbol}
+    ))
+    index.definitions.assert_called_once_with("sample", [symbol])
+    assert result["revision"] == revision and result["path"] == f"/repos/sample/{path}"
+    assert (result["symbol"], result["language"]) == (symbol, language)
+    assert (result["start_line"], result["end_line"]) == (first, last)
+    assert hit.name in result["content"]
+    if symbol == "kernel":
+        assert "double density)" in result["content"]
+    selector.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_explicit_caller_preserves_operation_for_selector(repo):
+    manager, index, revision = repo
+    hit = SimpleNamespace(source_uri="job.py", language="python", revision=revision,
+                          name="step", dotted="Job.step", start_line=3, end_line=4)
+    index.definitions = Mock(return_value=[hit])
+    index.search = Mock(side_effect=AssertionError("caller already verified"))
+    selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="0")))
+    _, link = build_source_tools(manager, index, selector)
+    question = "Which function doubles the input?"
+    answer = json.loads(await link.ainvoke({"repo": "sample", "caller": "Job.step", "query": question}))
+    index.definitions.assert_called_once_with("sample", ["Job.step"])
+    assert answer["caller"] == "Job.step" and answer["symbol"] == "calculate"
+    assert question in selector.ainvoke.await_args.args[0][-1][1]
+
+
+@pytest.mark.asyncio
+async def test_cpp_scopes_can_be_spelled_as_in_the_source(repo):
+    manager, index, revision = repo
+    index.definitions = Mock(return_value=[
+        SimpleNamespace(source_uri="model.cpp", language="cpp", revision=revision,
+                        name="size", dotted="Model.size", start_line=2, end_line=2)
+    ])
+    selector = SimpleNamespace(ainvoke=AsyncMock())
+    definition, _ = build_source_tools(manager, index, selector)
+    result = json.loads(await definition.ainvoke({"repo": "sample", "query": "Model::size"}))
+    index.definitions.assert_called_once_with("sample", ["Model::size", "Model.size"])
+    assert result["symbol"] == "Model.size"
+    selector.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_semantic_result_is_never_an_exact_lookup(repo):
+    manager, index, _ = repo
+    index.search = Mock(return_value=[{"file_path": "integral.f90", "language": "fortran"}])
+    selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="0")))
+    definition, _ = build_source_tools(manager, index, selector)
+    result = json.loads(await definition.ainvoke(
+        {"repo": "sample", "query": "Locate the integration routine", "symbol": "maths.integrate"}
+    ))
+    assert result["symbol"] == "Maths.Integrate"
+    index.search.assert_called_once()
+    selector.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_name_uses_question_before_limiting_files(repo):
+    manager, index, revision = repo
+    # The database orders equal matches by path. The right model may be last.
+    paths = ["example.py"] + [f"model_{i}.c" for i in range(6)] + ["sphere.c"]
+    index.definitions = Mock(return_value=[
+        SimpleNamespace(source_uri=path, language="python" if path.endswith(".py") else "c", revision=revision,
+                        name="Fq", dotted="Fq", start_line=1, end_line=1)
+        for path in paths
+    ])
+    index.search = Mock(return_value=[])
+    selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="0")))
+    definition, _ = build_source_tools(manager, index, selector)
+    result = json.loads(await definition.ainvoke(
+        {"repo": "sample", "query": "Where is the sphere amplitude defined?", "symbol": "Fq"}
+    ))
+    assert result["path"] == "/repos/sample/sphere.c"
+    selector.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"revision": "0" * 40}, {"start_line": 2}, {"end_line": 1}, {"dotted": "other"},
+    {"source_uri": "link.py"}, {"source_uri": "../lib.py"},
+])
+async def test_unverified_table_row_cannot_skip_search_or_choose_itself(repo, change):
+    manager, index, revision = repo
+    hit = dict(source_uri="lib.py", language="python", revision=revision,
+               name="calculate", dotted="calculate", start_line=1, end_line=2)
+    index.definitions = Mock(return_value=[SimpleNamespace(**(hit | change))])
+    index.search = Mock(return_value=[{"file_path": "lib.py", "language": "python"}])
+    selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="-1")))
+    definition, _ = build_source_tools(manager, index, selector)
+    result = await definition.ainvoke({"repo": "sample", "query": "calculate"})
+    assert "No matching" in result
+    index.search.assert_called_once()
+    selector.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_caller_without_verified_call_falls_back_and_rejects_shadowed_import(repo):
+    manager, index, revision = repo
+    index.definitions = Mock(return_value=[
+        SimpleNamespace(source_uri="shadow.py", language="python", revision=revision,
+                        name="shadow", dotted="shadow", start_line=2, end_line=3)
+    ])
+    index.search = Mock(return_value=[{"file_path": "job.py"}])
+    selector = SimpleNamespace(ainvoke=AsyncMock())
+    _, link = build_source_tools(manager, index, selector)
+    result = await link.ainvoke({"repo": "sample", "query": "What does it call?", "caller": "shadow"})
+    assert "No matching" in result
+    index.search.assert_called_once()
+    selector.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_current_pinned_client_retains_git_lookup(repo):
+    manager, index, rev = repo
+    index.definitions = lambda repo, names: None
+    index.search = lambda *a, **kw: []
+    selector = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="0")))
+    definition, _ = build_source_tools(manager, index, selector)
+    found = json.loads(await definition.ainvoke({"repo": "sample", "query": "calculate"}))
+    assert found["revision"] == rev and found["symbol"] == "calculate"
 
 
 @pytest.mark.asyncio
@@ -299,6 +475,13 @@ async def test_scripts_a_successful_command_ran_are_kept(tmp_path):
     # The copy is the application's own step, not a second execution of the scientist's analysis.
     snapshot = await graph.aget_state({"configurable": {"thread_id": "t"}})
     assert [e["exit_code"] for e in snapshot.values["execution_events"]] == [0, 1]
+
+
+def test_specialist_prompt_describes_lookup_inputs_and_limitations():
+    prompt = build_software_prompt(has_repo_research=True, has_context7=False)
+    assert "Python, C, C++ or Fortran" in prompt
+    assert "`symbol`" in prompt and "`caller`" in prompt
+    assert "direct calls between Python files" in prompt
 
 
 def test_unattended_prompt_does_not_offer_foreground_workers(monkeypatch):

@@ -321,6 +321,26 @@ cmd_repos_ingest() { ## Ingest selected repository IDs (all by default), then re
     ingest_repositories "$@"
 }
 
+# The new rag-init refuses an old database. Run only the maintenance job
+# against the already running rag-db, using the same clones as ingestion.
+migrate_rag_definitions() {
+    "${COMPOSE_INGEST[@]}" run --rm --build --no-deps -T --entrypoint python "$@" \
+        rag-ingest -m juena.deployment.rag_migrate
+}
+
+cmd_rag_migrate_definitions() { ## Add code definitions without re-embedding. Use --local-clones for data/repos
+    require_env
+    COMPOSE_INGEST=("${COMPOSE_DEV[@]}")
+    if [ "$#" -eq 0 ]; then
+        migrate_rag_definitions
+    elif [ "$#" -eq 1 ] && [ "$1" = --local-clones ]; then
+        [ -d "$REPO_ROOT/data/repos" ] || die "Missing data/repos"
+        migrate_rag_definitions --volume "$REPO_ROOT/data/repos:/data/rag-repos:ro"
+    else
+        die "usage: juena rag-migrate-definitions [--local-clones]"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # Langfuse, the self-hosted tracing UI (deploy/langfuse/, deploy/langfuse/LANGFUSE.md)
 # ---------------------------------------------------------------------------
@@ -1215,6 +1235,13 @@ cmd_prod_repos_ingest() { ## Ingest with the server environment, then re-pin run
     configure_production_compose
     COMPOSE_INGEST=("${COMPOSE_PROD[@]}")
     ingest_repositories "$@"
+}
+
+cmd_prod_rag_migrate_definitions() { ## Add code definitions to the running server RAG database
+    [ "$#" -eq 0 ] || die "usage: juena prod rag-migrate-definitions"
+    configure_production_compose
+    COMPOSE_INGEST=("${COMPOSE_PROD[@]}")
+    migrate_rag_definitions
 }
 
 # ---------------------------------------------------------------------------

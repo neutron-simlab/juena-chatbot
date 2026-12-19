@@ -163,6 +163,28 @@ requires fresh, signed IdP metadata at startup and refreshes it periodically;
 expired metadata blocks SAML operations. Do not copy a fingerprint, certificate
 or registration status from another installation's history.
 
+## Upgrade an existing repository index
+
+Fresh installations can skip this step. For an existing RAG database with
+only `sources` and `chunks`, pause imports and take a verified backup. Keep
+`rag-db` running. Before the first `prod up` or `prod repos-ingest` with this
+release, run the following from the updated chatbot checkout.
+
+```bash
+sudo ./juena prod rag-migrate-definitions
+```
+
+The maintenance job bypasses the startup schema check and reads the indexed
+Git commits in the ingestion volume. It creates the table and fills it in one
+transaction. If a clone or commit is missing, restore it in the `rag-repos`
+volume and retry. A retry rebuilds the definitions from the same revisions.
+The source rows, chunks and embeddings stay unchanged.
+
+Check the reported counts, then use `sudo ./juena prod up` and
+`sudo ./juena prod doctor`. Test a known definition and a semantic question
+before resuming ingestion. Keep the previous image and database backup for
+rollback. An older ingestion job will leave the new table out of date.
+
 ## Initialize and deploy
 
 Run in the checkout, with permission to read `/etc/juena/juena.env` and use Docker:

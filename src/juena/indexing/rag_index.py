@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from juena_core.log import get_logger
+from juena_rag.store.base import SourceNotFound
 
 logger = get_logger(__name__)
 
@@ -68,6 +69,27 @@ class RagVectorIndex:
     # ----------------------------------------------------------------- #
     # What `repo_search` calls
     # ----------------------------------------------------------------- #
+
+    def definitions(self, repo_id: str, names: Sequence[str]) -> list[Any] | None:
+        """Find exact names within one configured repository.
+
+        Args:
+            repo_id: Repository whose declarations to look up.
+            names: Up to eight bare or qualified names.
+
+        Returns:
+            Matching declarations, or None for a client without definition lookup.
+        """
+        if not names or (self._scope is not None and repo_id not in self._scope):
+            return []
+        if not hasattr(self._store, "definitions"):
+            return None
+        try:
+            hits = self._store.definitions(names, sources=[repo_id])
+        except SourceNotFound:
+            # An older server returns HTTP 404 for the definitions endpoint.
+            return None
+        return [hit for hit in hits if hit.source_id == repo_id]
 
     def search(
         self,
@@ -223,6 +245,7 @@ def _as_chatbot_hit(hit: Any) -> dict[str, Any]:
         "id": hit.chunk_id,
         "repo_id": hit.source_id,
         "file_path": hit.source_uri or "",
+        "language": hit.language,
         "chunk_index": hit.chunk_index,
         "start_index": extra.get("start_index", 0),
         "end_index": extra.get("end_index", 0),

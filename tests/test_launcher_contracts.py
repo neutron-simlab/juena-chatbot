@@ -86,6 +86,27 @@ def test_server_launcher_uses_only_server_environment(tmp_path: Path) -> None:
     assert "network create" not in commands
 
 
+@pytest.mark.parametrize("production", [False, True])
+def test_definition_migration_bypasses_startup_and_uses_the_right_clones(tmp_path, production):
+    env = _launcher(tmp_path)
+    if production:
+        config = tmp_path / "server.env"
+        config.write_text("POSTGRES_PASSWORD=test\nRAG_POSTGRES_PASSWORD=test\n")
+        env["PROD_ENV_FILE"] = str(config)
+        args = ["prod", "rag-migrate-definitions"]
+    else:
+        (tmp_path / "data/repos").mkdir(parents=True)
+        args = ["rag-migrate-definitions", "--local-clones"]
+    subprocess.run([str(tmp_path / "juena"), *args], env=env, check=True)
+    commands = (tmp_path / "commands").read_text()
+    assert "run --rm --build --no-deps -T --entrypoint python" in commands
+    assert "rag-ingest -m juena.deployment.rag_migrate" in commands
+    if production:
+        assert "--volume" not in commands and f"--env-file {config}" in commands
+    else:
+        assert f"--volume {tmp_path}/data/repos:/data/rag-repos:ro" in commands
+
+
 def _production_launcher(tmp_path: Path, *, shared: bool = True):
     env = _launcher(tmp_path)
     helper = tmp_path / "deploy/sandbox/sandbox-production.sh"

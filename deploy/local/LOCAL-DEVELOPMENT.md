@@ -59,6 +59,15 @@ setting up FZJ login. Use that only on your own development computer.
 
 ## 4. Prepare repository search once
 
+If you already have a database with only `sources` and `chunks`, pause repository
+imports and back up the RAG database. With `rag-db` running, run
+`./juena rag-migrate-definitions` before starting the updated services. Use
+`./juena rag-migrate-definitions --local-clones` instead if the indexed commits
+are in this checkout's `data/repos`. That directory is mounted read-only.
+The command adds definitions for all active code repositories without changing
+embeddings. A missing commit rolls back the entire operation. Restore the
+missing clone and retry. Fresh databases already include this table.
+
 From the chatbot folder, run:
 
 ```bash

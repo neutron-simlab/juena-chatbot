@@ -2049,8 +2049,8 @@ requires-dist = [
     { name = "httpx-sse" },
     { name = "imagecodecs", marker = "extra == 'dev'", specifier = "==2025.3.30" },
     { name = "juena-core", extras = ["ui", "mcp", "opensandbox", "pdf"], git = "https://github.com/neutron-simlab/juena-core.git?rev=d85d2a49495cd2fe8224a8a821c6f39e2a6fbec8" },
-    { name = "juena-rag", extras = ["client"], git = "https://github.com/neutron-simlab/juena-rag.git?rev=db98edd752967a48ef49fd61f7ee53ad47bcc23c" },
-    { name = "juena-rag", extras = ["serve", "ingest"], marker = "extra == 'services'", git = "https://github.com/neutron-simlab/juena-rag.git?rev=db98edd752967a48ef49fd61f7ee53ad47bcc23c" },
+    { name = "juena-rag", extras = ["client"], git = "https://github.com/neutron-simlab/juena-rag.git?rev=ffffbe18d9a76c2f69d24c05e769181f2bddf155" },
+    { name = "juena-rag", extras = ["serve", "ingest"], marker = "extra == 'services'", git = "https://github.com/neutron-simlab/juena-rag.git?rev=ffffbe18d9a76c2f69d24c05e769181f2bddf155" },
     { name = "langchain" },
     { name = "langchain-core" },
     { name = "langchain-tavily" },
@@ -2118,7 +2118,7 @@ ui = [
 [[package]]
 name = "juena-rag"
 version = "0.0.1"
-source = { git = "https://github.com/neutron-simlab/juena-rag.git?rev=db98edd752967a48ef49fd61f7ee53ad47bcc23c#db98edd752967a48ef49fd61f7ee53ad47bcc23c" }
+source = { git = "https://github.com/neutron-simlab/juena-rag.git?rev=ffffbe18d9a76c2f69d24c05e769181f2bddf155#ffffbe18d9a76c2f69d24c05e769181f2bddf155" }
 dependencies = [
     { name = "pydantic" },
     { name = "tree-sitter" },

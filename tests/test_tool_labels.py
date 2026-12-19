@@ -30,6 +30,7 @@ def test_juena_tools_read_as_actions() -> None:
     def line(name: str, **args) -> str:
         return describe_tool_call(name, args, JUENA_TOOL_LABELS)
 
+    assert line("research_repository", repo="sasmodels") == "Locate a definition in `sasmodels`"
     assert line("verify_call", repo="mdanse") == "Trace a Python call in `mdanse`"
     assert line("fit_data", shared_rg=True) == "Fit curves with a shared radius"
     assert line("search_code_semantic", repo_id="jscatter", query="sphere form factor") == (

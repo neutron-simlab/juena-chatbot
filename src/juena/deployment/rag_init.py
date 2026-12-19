@@ -3,7 +3,9 @@
 import os
 
 import psycopg
-from juena_rag.store.schema import apply_ddl
+from juena_rag.store import schema
+
+SCHEMA_LOCK = 736482109
 
 
 def initialize(connection, dimension: int) -> None:
@@ -19,12 +21,12 @@ def initialize(connection, dimension: int) -> None:
     """
     with connection.transaction():
         # Concurrent Compose invocations must not both observe an empty schema.
-        connection.execute("SELECT pg_advisory_xact_lock(736482109)")
+        connection.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK,))
         tables = connection.execute(
             "SELECT to_regclass('public.sources'), to_regclass('public.chunks')"
         ).fetchone()
         if tables == (None, None):
-            apply_ddl(connection, dimension=dimension, create_extension=True)
+            schema.apply_ddl(connection, dimension=dimension, create_extension=True)
         elif not all(tables):
             raise RuntimeError("Partial RAG schema; restore or migrate it explicitly.")
 
@@ -48,12 +50,19 @@ def initialize(connection, dimension: int) -> None:
             raise RuntimeError(f"RAG embedding width must be {dimension}; refusing to alter existing data.")
         indexes = connection.execute(
             "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' "
-            "AND tablename IN ('sources', 'chunks')"
+            "AND tablename IN ('sources', 'chunks', 'definitions')"
         ).fetchall()
         required = {
             "sources_pkey", "chunks_pkey", "chunks_embedding_bits_idx",
             "chunks_revision_idx", "chunks_category_idx", "chunks_kind_idx", "chunks_extra_idx",
         }
+        if connection.execute("SELECT to_regclass('public.definitions')").fetchone() == (None,):
+            raise RuntimeError("Run rag-migrate-definitions before starting this version of JüNA RAG.")
+        connection.execute(
+            "SELECT source_id, source_revision, source_uri, language, dotted, name, "
+            "start_line, end_line FROM definitions LIMIT 0"
+        )
+        required.update({"definitions_pkey", "definitions_name_idx", "definitions_dotted_idx"})
         if missing := required - {row[0] for row in indexes}:
             raise RuntimeError(f"Incomplete RAG schema: missing indexes {sorted(missing)}")
 
