@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, Check, ChevronRight, Download, FileText, LoaderCircle, MessageCircleQuestion, Minus, RotateCcw, TriangleAlert, X } from 'lucide-react';
 import { artifactAddress } from './api';
-import { answerOf, isLive, type Step, type Turn } from './conversation';
+import { answerOf, foldLabel, isLive, stepGroups, workingLines, type Step, type Turn } from './conversation';
 import type { Artifact, Guidance, Question } from './events';
 import { RichText, ShortText, WithFormulas } from './RichText';
 
@@ -11,9 +11,40 @@ const GUIDANCE: Record<Guidance['status'], string> = { received: 'Guidance recei
 
 const duration = (seconds: number) => seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 
-/** What JüNA does: open while it works, one closed line once the answer starts. */
+/** One step. Inside a specialist's group it needs no indent of its own: the group gives it. */
+function StepLine({ step, live, grouped, children }: { step: Step; live: boolean; grouped?: boolean; children?: ReactNode }) {
+  // Nothing runs once the answer has stopped, so a step left open must not keep spinning.
+  const state = step.state === 'running' && !live ? 'unfinished' : step.state;
+  return <li data-state={state} data-nested={(step.nested && !grouped) || undefined}>
+    {ICONS[state]}<div><span className="hidden">{SPOKEN[state]}</span><ShortText text={step.label} /></div>
+    {children}
+  </li>;
+}
+
+/**
+ * A specialist's steps, folded into one line that counts them and shows the latest, so the panel
+ * stays short while several specialists work. Notes stay outside the fold, where they are seen.
+ */
+function SpecialistSteps({ inside, live }: { inside: Step[]; live: boolean }) {
+  const steps = inside.filter(step => step.state !== 'note');
+  const notes = inside.filter(step => step.state === 'note');
+  const latest = steps.at(-1);
+  return <>
+    {latest && <details className="fold">
+      <summary>
+        <ChevronRight className="chevron" aria-hidden />{foldLabel(steps)}
+        <span className="latest"><span className="hidden">, latest: </span><span aria-hidden> · </span><ShortText text={latest.label} /></span>
+      </summary>
+      <ol role="list">{steps.map((step, at) => <StepLine key={step.id ?? at} step={step} live={live} grouped />)}</ol>
+    </details>}
+    {notes.length > 0 && <ol role="list">{notes.map((note, at) => <StepLine key={at} step={note} live={live} grouped />)}</ol>}
+  </>;
+}
+
+/** What JüNA does: open while it works, one closed line once the answer starts. A specialist's steps are folded under the step that asked it. */
 function Activity({ turn }: { turn: Turn }) {
-  const working = isLive(turn) && turn.busy;
+  const live = isLive(turn);
+  const working = live && turn.busy;
   const [open, setOpen] = useState(working);
   useEffect(() => setOpen(working), [working]);
   const count = turn.steps.filter(step => step.state !== 'note').length;
@@ -21,16 +52,16 @@ function Activity({ turn }: { turn: Turn }) {
   return <details className="activity" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       {working ? ICONS.running : <ChevronRight className="chevron" aria-hidden />}
-      <span className="activity-label">{working ? <ShortText text={turn.state === 'stopping' ? 'Stopping…' : turn.label} /> : `Worked for ${duration(turn.seconds)}`}</span>
+      <span className="activity-label">{working
+        ? (turn.state === 'stopping' ? ['Stopping…'] : workingLines(turn)).map((line, index) => <span key={index}><ShortText text={line} /></span>)
+        : `Worked for ${duration(turn.seconds)}`}</span>
       <span className="activity-time">{working ? duration(turn.seconds) : `${count} ${count === 1 ? 'step' : 'steps'}`}</span>
     </summary>
-    {turn.steps.length > 0 && <ol>{turn.steps.map((step: Step, index) => {
-      // Nothing runs once the answer has stopped, so a step left open must not keep spinning.
-      const state = step.state === 'running' && !isLive(turn) ? 'unfinished' : step.state;
-      return <li key={step.id ?? index} data-state={state} data-nested={step.nested || undefined}>
-        {ICONS[state]}<div><span className="hidden">{SPOKEN[state]}</span><ShortText text={step.label} /></div>
-      </li>;
-    })}</ol>}
+    {/* Safari drops the list's meaning from a list styled as a grid; the role gives it back. */}
+    {turn.steps.length > 0 && <ol role="list">{stepGroups(turn.steps).map(({ step, inside }, index) =>
+      <StepLine key={step.id ?? index} step={step} live={live}>
+        {inside.length > 0 && <SpecialistSteps inside={inside} live={live} />}
+      </StepLine>)}</ol>}
   </details>;
 }
 

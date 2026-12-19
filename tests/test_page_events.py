@@ -96,6 +96,9 @@ async def test_the_recorded_answers_are_what_the_server_sends_today(api) -> None
                 "events": await run("failure", "stream", {"message": "Please fail"}),
                 "stored": await stored("failure"),
             },
+            "specialists": {
+                "events": await run("specialists", "stream", {"message": "Ask two specialists"}),
+            },
         }
 
     recording = _same_every_time(recording)

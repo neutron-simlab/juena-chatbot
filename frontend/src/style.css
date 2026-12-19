@@ -188,11 +188,18 @@ dialog::backdrop { background: #0b1220; opacity: 0.5; overflow: hidden; overscro
 .answered { display: grid; gap: 0.75rem; > p { display: flex; gap: 0.5rem; svg { color: var(--yours-edge); margin-block-start: 0.1875rem; } } }
 .activity { font-size: 1rem; color: var(--quiet);
   summary { display: inline-flex; align-items: center; gap: 0.5rem; min-block-size: var(--target); cursor: pointer; border-radius: 0.375rem; list-style: none; max-inline-size: 100%; &::-webkit-details-marker { display: none; } }
-  .activity-label { color: var(--ink); min-inline-size: 0; }
+  .activity-label { color: var(--ink); min-inline-size: 0; > span { display: block; } }
   .activity-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .chevron { transition: rotate 0.15s; } &[open] .chevron { rotate: 90deg; }
+  .chevron { transition: rotate 0.15s; } &[open] > summary > .chevron, .fold[open] > summary > .chevron { rotate: 90deg; }
   ol { display: grid; gap: 0.375rem; margin: 0.25rem 0 0 0.5rem; padding: 0.25rem 0 0.25rem 1rem; border-inline-start: 1px solid var(--line); }
-  li { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem; align-items: start; svg.lucide { margin-block-start: 0.125rem; inline-size: 1rem; block-size: 1rem; } }
+  li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.5rem; align-items: start; svg.lucide { margin-block-start: 0.125rem; inline-size: 1rem; block-size: 1rem; } }
+  /* A specialist's steps, folded under the step that asked it and in line with its text. The closed
+     fold keeps to one line, so the latest step changing never moves what is below it. */
+  li > :is(details, ol) { grid-column: 2; }
+  li ol { margin: 0.25rem 0 0; padding: 0; border: 0; color: var(--quiet); }
+  .fold > summary { display: flex; gap: 0.375rem; font-size: var(--small); color: var(--quiet); white-space: nowrap; .chevron { margin: 0; } }
+  .fold .latest { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+  .fold[open] .latest { display: none; }
   li[data-nested] { margin-inline-start: 1.5rem; } li[data-state='failed'] { color: var(--bad); } li[data-state='running'] { color: var(--ink); }
 }
 .guidance { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; padding-inline-start: 0.875rem; border-inline-start: 2px solid var(--brand); font-size: 1rem; strong { font-weight: 500; color: var(--brand); } }
