@@ -1,8 +1,15 @@
-"""Send every agent run to the self-hosted Langfuse (deploy/langfuse/).
+"""Send the agent runs of users who share their chats to the self-hosted Langfuse.
 
 Switched on by LANGFUSE_TRACING. Core attaches whatever `_run_tracing` returns
 to each run it starts (`juena_core.tracing`); the research runner asks for the
 same thing for its background jobs.
+
+Only users who turned on "Include my chats in JüNA's evaluations" in My
+profile are traced (`juena.server.evaluation_sharing` keeps the list here with
+`start_sharing` and `stop_sharing`). Everyone else's runs get no handler, so
+nothing of them leaves the process. A run that is in progress when its user
+stops sharing stops sending at once: Langfuse asks `_shared_span` about every
+span as it ends.
 
 What a trace is: one graph invocation. A new message, the answer to an
 `ask_user` question or a sandbox approval, and each research job are separate
@@ -36,7 +43,7 @@ from importlib.metadata import version
 from time import monotonic
 from typing import Any
 
-from langfuse import Langfuse, LangfuseOtelSpanAttributes as A
+from langfuse import Langfuse, LangfuseOtelSpanAttributes as A, is_default_export_span
 from langfuse.langchain import CallbackHandler
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
@@ -54,8 +61,11 @@ from juena.server.trace_read_pages import WITHHELD, render_json_page
 __all__ = [
     "PrivateSpanExporter",
     "build_client",
+    "is_sharing",
     "langfuse_lifespan",
     "start_langfuse",
+    "start_sharing",
+    "stop_sharing",
     "user_pseudonym",
 ]
 
@@ -67,6 +77,10 @@ _pseudonym_key: bytes | None = None
 #: process. Never evicted, so a long research job's owner is still replaced
 #: when its spans are exported; it grows only with the number of accounts.
 _known_users: dict[str, str] = {}
+#: Pseudonyms of the users whose runs are traced. Kept in memory because the
+#: hook is called from core's plain (non-async) code and cannot wait for the
+#: database; JüNA runs one server process, so one copy is enough.
+_sharing: set[str] = set()
 
 #: How often at most an export failure is logged.
 EXPORT_FAILURE_LOG_SECONDS = 60.0
@@ -433,6 +447,51 @@ def user_pseudonym(user_id: str) -> str:
     return pseudonym
 
 
+def start_sharing(user_id: str) -> None:
+    """Trace this user's runs from their next one on.
+
+    Args:
+        user_id: The raw id.
+    """
+
+    _sharing.add(user_pseudonym(user_id))
+
+
+def stop_sharing(user_id: str) -> None:
+    """Trace none of this user's runs any more, including one in progress.
+
+    Args:
+        user_id: The raw id.
+    """
+
+    _sharing.discard(user_pseudonym(user_id))
+
+
+def is_sharing(user_id: str) -> bool:
+    """Whether this user's runs are traced.
+
+    Args:
+        user_id: The raw id.
+
+    Returns:
+        True if the user shares their chats.
+    """
+
+    return user_pseudonym(user_id) in _sharing
+
+
+def _shared_span(span: ReadableSpan) -> bool:
+    """Whether Langfuse may send this span: one it sends by default, of a sharing user.
+
+    The SDK asks this when a span starts and again when it ends. Every span of
+    a run carries its user's pseudonym, so the answer at the end stops a run
+    whose user stopped sharing while it was running.
+    """
+
+    user = (span.attributes or {}).get(A.TRACE_USER_ID)
+    return is_default_export_span(span) and user in _sharing
+
+
 def build_client(
     *,
     span_exporter: SpanExporter | None = None,
@@ -443,7 +502,8 @@ def build_client(
     The client is built from ``Config`` explicitly rather than letting the SDK
     read its own environment variables: one place decides where traces go.
     Media upload is switched off before the client exists: the SDK would
-    otherwise upload a pasted image to Langfuse's object store.
+    otherwise upload a pasted image to Langfuse's object store. Only spans of
+    users who share their chats are sent (``_shared_span``).
 
     Args:
         span_exporter: Does the transport; None sends OTLP to
@@ -479,6 +539,7 @@ def build_client(
         release=Config.JUENA_RELEASE,
         span_exporter=PrivateSpanExporter(span_exporter),
         tracer_provider=tracer_provider,
+        should_export_span=_shared_span,
     )
 
 
@@ -519,38 +580,46 @@ def _run_tracing(*, thread_id: str, user_id: str) -> RunTracing:
 
     The request id is read here, inside the request or research job that starts
     the run, so a trace names the id its journal lines carry.
+
+    A user who does not share their chats gets an empty ``RunTracing``: no
+    handler, so no spans, and no ``on_finished``, so no scores.
     """
 
+    pseudonym = user_pseudonym(user_id)
+    if pseudonym not in _sharing:
+        return RunTracing()
     handler = CallbackHandler(public_key=Config.LANGFUSE_PUBLIC_KEY)
     handler.run_inline = True
     metadata = {
         "langfuse_session_id": thread_id,
-        "langfuse_user_id": user_pseudonym(user_id),
+        "langfuse_user_id": pseudonym,
     }
     if (request_id := current_request_id()) is not None:
         metadata["juena_request_id"] = request_id
     return RunTracing(
         callbacks=(handler,),
         metadata=metadata,
-        on_finished=partial(_record_outcome, handler, thread_id),
+        on_finished=partial(_record_outcome, handler, thread_id, pseudonym),
     )
 
 
-def _record_outcome(handler: CallbackHandler, session: str, report: RunReport) -> None:
+def _record_outcome(handler: CallbackHandler, session: str, pseudonym: str, report: RunReport) -> None:
     """Attach how a run ended to its trace, as scores.
 
     Scores travel through Langfuse's ingestion API, not the span exporter, so
     they carry only what is set here: fixed names, the outcome, the operation,
     an error class and HTTP status, and a duration. A run that never reached
     the graph has no trace; its outcome is attached to the session instead.
+    Nothing is written if the user stopped sharing while the run was going.
 
     Args:
         handler: The run's handler, which knows its trace.
         session: The run's session, the chat's thread id.
+        pseudonym: The run's user, as Langfuse knows them.
         report: Core's report.
     """
 
-    if _client is None:
+    if _client is None or pseudonym not in _sharing:
         return
     target = (
         {"trace_id": handler.last_trace_id}

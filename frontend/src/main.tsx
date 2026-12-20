@@ -16,4 +16,10 @@ import { App } from './App';
 // sign-out that would show the conversations to the next person, so ask again.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
+// Settings that apply at once are switches, `<input type="checkbox" switch>`. Only Safari draws one
+// itself; elsewhere a small polyfill does, and switches stay hidden until its styles arrive (style.css).
+if ('switch' in HTMLInputElement.prototype) document.documentElement.classList.add('native-switch');
+// @ts-expect-error: the package ships no types, and nothing is used from it.
+else void import('input-switch-polyfill');
+
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

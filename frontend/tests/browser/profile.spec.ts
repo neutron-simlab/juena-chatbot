@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { box, checkAccessibility, removeKey, saveKey } from './helpers';
+import { ask, box, checkAccessibility, ready, removeKey, saveKey } from './helpers';
 
 // The stand-in for Blablador (tests/page_app.py) also plays Blablador's key
 // service, with an approval page, and checks Tavily keys.
@@ -132,4 +132,67 @@ test('light or dark stays chosen after a reload', async ({ page }) => {
   expect(await scheme()).toBe('dark');
   await page.getByText(/Same as my device/).click();
   expect(await scheme()).toBe('light dark');
+});
+
+test.describe('including chats in the evaluations', () => {
+  const ORIGIN = 'http://localhost:19624';
+  // Off again for the other tests, which share this user.
+  test.afterEach(async ({ request }) => {
+    await request.put('/auth/me/evaluation', { headers: { Origin: ORIGIN }, data: { sharing: false } });
+  });
+  // A switch: Chromium has no built-in one, so this also proves the polyfill loaded.
+  const sharing = (page: Page) => page.getByRole('switch', { name: 'Include my chats in JüNA’s evaluations' });
+  /** What reached the Langfuse that tests/page_app.py plays. */
+  const langfuse = async (page: Page) =>
+    (await (await page.request.get('http://127.0.0.1:19625/langfuse-requests')).json()) as { method: string; path: string }[];
+
+test('chats reach Langfuse only once turned on, and are deleted when turned off', async ({ page }) => {
+  await page.goto('?page=profile');
+  await expect(sharing(page)).not.toBeChecked();
+  await expect(page.locator('.sharing .note')).toHaveText('Off');
+  await sharing(page).check();
+  await expect(page.locator('.sharing [role=status]')).toHaveText('Turned on. It applies from your next message.');
+  await expect(page.locator('.sharing .note')).toHaveText(/^On since \d{1,2} \w{3} \d{4}$/);
+  await checkAccessibility(page);
+  await page.reload();
+  await expect(sharing(page)).toBeChecked();
+
+  const before = (await langfuse(page)).length;
+  await ask(page, 'What is a micelle?');
+  await ready(page);
+  await expect.poll(async () => (await langfuse(page)).slice(before).some(({ path }) => path === 'otel/v1/traces'),
+    { timeout: 15_000 }).toBe(true);
+
+  await page.goto('?page=profile');
+  await sharing(page).uncheck();
+  await expect(page.locator('.sharing [role=status]')).toHaveText('Turned off. Your existing records are being deleted.');
+  await expect(page.locator('.sharing .note')).toHaveText('Off');
+  await expect.poll(async () => (await langfuse(page)).some(({ method, path }) => method === 'DELETE' && path === 'traces'))
+    .toBe(true);
+});
+
+test('dragging the switch saves the setting too', async ({ page }) => {
+  await page.goto('?page=profile');
+  await expect(sharing(page)).toBeVisible(); // drawn by the polyfill, at its final size
+  await sharing(page).scrollIntoViewIfNeeded();
+  const box = (await sharing(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.25, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator('.sharing [role=status]')).toHaveText('Turned on. It applies from your next message.');
+  await expect(sharing(page)).toBeChecked();
+  await page.reload();
+  await expect(sharing(page)).toBeChecked();
+});
+
+test('when saving fails, the switch goes back and says why', async ({ page }) => {
+  await page.route('**/auth/me/evaluation', route => route.fulfill({ status: 503 }));
+  await page.goto('?page=profile');
+  await sharing(page).check();
+  await expect(page.getByRole('alert')).toHaveText('JüNA answered with error 503.');
+  await expect(sharing(page)).not.toBeChecked();
+  await expect(page.locator('.sharing .note')).toHaveText('Off');
+  await checkAccessibility(page);
+});
 });

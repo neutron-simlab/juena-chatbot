@@ -316,9 +316,11 @@ async def current_user(response: Response, user: Principal = Depends(session_pri
 
     Returns:
         The user's id, email, display name, key status per service, whether
-        they can chat, and whether they are an administrator.
+        they can chat, whether they are an administrator, and whether they
+        include their chats in JüNA's evaluations.
     """
     from juena.server.credentials import credential_status
+    from juena.server.evaluation_sharing import evaluation_status
 
     response.headers["Cache-Control"] = "no-store"
     credentials = await credential_status(session, user.id)
@@ -329,6 +331,7 @@ async def current_user(response: Response, user: Principal = Depends(session_pri
         "credentials": credentials,
         "chat_ready": credentials["blablador"]["available"],
         "is_admin": await is_admin(session, user.id),
+        "evaluation": await evaluation_status(session, user.id),
     }
 
 

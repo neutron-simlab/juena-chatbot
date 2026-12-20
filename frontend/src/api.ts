@@ -31,7 +31,9 @@ export type Service = 'blablador' | 'tavily' | 'context7';
 export type KeyStatus = { saved: boolean; available: boolean; endpoint: string; validated_at: string | null };
 export type Keys = Record<Service, KeyStatus>;
 /** `chat_ready`: a Blablador key is saved, so questions can be answered. `is_admin`: may open the administration page. */
-export type User = { email: string | null; display_name: string | null; chat_ready: boolean; is_admin: boolean; credentials: Keys };
+export type User = { email: string | null; display_name: string | null; chat_ready: boolean; is_admin: boolean; credentials: Keys; evaluation: Evaluation };
+/** Whether the user includes their chats in JüNA's evaluations. Not `available` on a server that records nothing. */
+export type Evaluation = { available: boolean; sharing: boolean; since: string | null };
 export type Chat = { thread_id: string; title: string; updated_at: string };
 /** What the user picked below the message box. */
 export type Settings = { model: string; level: string };
@@ -65,6 +67,8 @@ const part = encodeURIComponent;
 
 export const getConfig = () => call<Config>('/ui-config');
 export const getUser = () => call<User>('/auth/me');
+/** Turning it off also deletes what was recorded so far. */
+export const setSharing = (sharing: boolean) => call<Evaluation>('/auth/me/evaluation', 'PUT', { sharing });
 /** The newest conversations first; 100 is the most the API sends at once. */
 const KEYS = '/auth/me/credentials';
 /** The service checks the key first. A key it refuses is not saved. */

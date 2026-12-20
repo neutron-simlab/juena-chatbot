@@ -140,8 +140,11 @@ def wire(monkeypatch):
     monkeypatch.setattr(langfuse_tracing, "_client", None)
     monkeypatch.setattr(langfuse_tracing, "_pseudonym_key", None)
 
+    monkeypatch.setattr(langfuse_tracing, "_sharing", set())
     langfuse_tracing.start_langfuse()
     client = langfuse_tracing._client
+    # The owner of every scenario's chat has opted in, as in My profile.
+    langfuse_tracing.start_sharing(str(OWNER))
 
     def sent() -> _Sent:
         client.flush()
@@ -1120,8 +1123,10 @@ async def test_chat_keeps_working_while_langfuse_is_unreachable(
     monkeypatch.setattr(core_tracing, "_hook", None)
     monkeypatch.setattr(langfuse_tracing, "_client", None)
     monkeypatch.setattr(langfuse_tracing, "_pseudonym_key", None)
+    monkeypatch.setattr(langfuse_tracing, "_sharing", set())
     langfuse_tracing.start_langfuse()
     client = langfuse_tracing._client
+    langfuse_tracing.start_sharing(str(OWNER))
     graph = create_agent(
         _Scripted(responses=[AIMessage(content="still answering")]), tools=[], checkpointer=InMemorySaver()
     )

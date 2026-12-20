@@ -30,6 +30,7 @@ from juena.server.auth.endpoints import router as auth_router
 from juena.server.auth.cors import SamlLogoutCORSMiddleware
 from juena.server.chat_names import router as chat_names_router
 from juena.server.credential_endpoints import router as credential_router, require_chat_credentials
+from juena.server.evaluation_sharing import evaluation_sharing_lifespan, router as evaluation_router
 from juena.server.auth.principal import session_principal
 from juena.server.auth.saml import saml_lifespan
 from juena.server.mail_alerts import mail_alerts_lifespan
@@ -157,15 +158,19 @@ app = create_app(
     ),
     title="juena",
     version="2.0.0",
-    extra_routers=(auth_router, credential_router, admin_router, research_router, chat_names_router, page_router, *_development_routers()),
+    extra_routers=(auth_router, credential_router, evaluation_router, admin_router, research_router,
+                   chat_names_router, page_router, *_development_routers()),
     # Entered in this order inside the database lifespan, and unwound in
     # reverse before it. Research starts last so recovery can build agents only
     # after their resources are ready; it stops before those resources close.
-    # Langfuse enters before them so it flushes last. Mail alerts come before
-    # everything, so they can report that one of the others did not start.
+    # Langfuse enters before them so it flushes last, and the list of users
+    # who share their chats is loaded right after it, before any run starts.
+    # Mail alerts come before everything, so they can report that one of the
+    # others did not start.
     extra_lifespans=(
         mail_alerts_lifespan,
         langfuse_lifespan,
+        evaluation_sharing_lifespan,
         _optional_saml_lifespan,
         sandbox_lifespan,
         research_runner.lifespan,

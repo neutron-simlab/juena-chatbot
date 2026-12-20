@@ -2,7 +2,8 @@
 
 `Base`, `utc_now`, `User`, `AuthSession` and `Chat` are juena-core's. Only this
 application's own tables live here: the SAML login handshake, personal
-credentials, background research jobs, administrators and the mail settings.
+credentials, background research jobs, administrators, the mail settings, and
+who shares their chats for evaluation.
 
 A model class nobody imports is never created by `create_all`. With no
 migration tool (no Alembic), the failure is a missing table at first write, not
@@ -37,7 +38,15 @@ from juena_core.agents.findings import FindingsMap
 from juena_core.server.database.models import Base, utc_now
 from juena.research.constants import ACTIVE_STATUSES as ACTIVE_RESEARCH_STATUSES
 
-__all__ = ["Admin", "MailSettings", "SamlLoginRequest", "ResearchJob", "UserAPICredential"]
+__all__ = [
+    "Admin",
+    "EvaluationShare",
+    "MailSettings",
+    "SamlLoginRequest",
+    "ResearchJob",
+    "TraceDeletion",
+    "UserAPICredential",
+]
 
 
 class Admin(Base):
@@ -103,6 +112,52 @@ class UserAPICredential(Base):
     endpoint: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     validated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class EvaluationShare(Base):
+    """A user who chose to include their chats in JüNA's evaluations.
+
+    Only these users' runs are sent to Langfuse. No row means the user is not
+    sharing; turning sharing off deletes the row.
+
+    Attributes:
+        user_id: The user.
+        shared_since: When the user turned sharing on.
+        notice_version: Which wording of the profile text the user agreed to.
+            A row with an older version does not count as sharing.
+    """
+
+    __tablename__ = "evaluation_shares"
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    shared_since: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    notice_version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class TraceDeletion(Base):
+    """Langfuse traces still to delete because their user stopped sharing.
+
+    Each deletion searches Langfuse twice: right away, and once more later for
+    traces that were still on their way.
+
+    Attributes:
+        id: The deletion.
+        pseudonym: The user's code in Langfuse. Not the user id, so that the
+            deletion still finishes if the account is deleted meanwhile.
+        shared_from: When the sharing period began.
+        shared_until: When the user turned sharing off.
+        next_pass_at: When the next search-and-delete pass is due.
+        passes_left: How many passes are still to run.
+    """
+
+    __tablename__ = "trace_deletions"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    pseudonym: Mapped[str] = mapped_column(Text, nullable=False)
+    shared_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    shared_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_pass_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    passes_left: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class SamlLoginRequest(Base):

@@ -7,6 +7,8 @@ plays Blablador's key service, approval page included, and checks Tavily keys.
 And the agent gets two extra tools, one that only waits and one that delivers a
 plot, because running real code needs the sandbox. Email goes to a local mail
 server, which shows what it received at ``http://127.0.0.1:19625/emails``.
+Langfuse is on, played by the same local program; what reached it is at
+``http://127.0.0.1:19625/langfuse-requests``.
 
 Start it with ``./juena page-test`` (or ``./juena page-test --serve`` to try the
 page by hand). A word in square brackets chooses the answer: ``[formulas]``,
@@ -46,7 +48,14 @@ os.environ.update({
     "SANDBOX_WORKSPACE_ROOT": str(FILES / "workspaces"),
     "SANDBOX_IDENTITY_SECRET": "juena-test-filesystem-identity-secret",
     "LANGSMITH_TRACING": "false",
-    "LANGFUSE_TRACING": "false",
+    # Only users who include their chats in the evaluations are traced, so the
+    # other tests send nothing; Langfuse is played by the stand-in below.
+    "LANGFUSE_TRACING": "true",
+    "LANGFUSE_BASE_URL": f"http://127.0.0.1:{MODEL_PORT}",
+    "LANGFUSE_PUBLIC_KEY": "pk-lf-page-test",
+    "LANGFUSE_SECRET_KEY": "sk-lf-page-test",
+    "LANGFUSE_PSEUDONYM_KEY": "page-test-pseudonym-key-of-32-characters",
+    "LANGFUSE_FLUSH_INTERVAL": "1",
     # Unlike the usual default, this model has no limit of requests per second.
     "BLABLADOR_DEFAULT_MODEL": BlabladorModelName.GPT_OSS.value,
     "MAX_RETRIES": "0",
@@ -200,6 +209,24 @@ async def tavily_usage(request: Request) -> JSONResponse:
 
 
 mail_server = MailCatcher(FILES, MAIL_PORT)
+_langfuse_requests: list[dict] = []
+
+
+@blablador.api_route("/api/public/{path:path}", methods=["GET", "POST", "DELETE"])
+async def langfuse(path: str, request: Request) -> JSONResponse:
+    """Langfuse, as JüNA uses it: traces and scores come in, and turning sharing off searches and deletes."""
+    _langfuse_requests.append({"method": request.method, "path": path})
+    if path == "v2/observations":
+        return JSONResponse({"data": [{"id": "page-test-observation", "traceId": "page-test-trace"}], "meta": {}})
+    if path == "ingestion":
+        return JSONResponse({"successes": [], "errors": []}, status_code=207)
+    return JSONResponse({})
+
+
+@blablador.get("/langfuse-requests")
+async def langfuse_requests() -> list[dict]:
+    """Every request that reached Langfuse, so a test can read them."""
+    return _langfuse_requests
 
 
 @blablador.get("/emails")
