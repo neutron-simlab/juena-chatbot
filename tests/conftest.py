@@ -115,13 +115,20 @@ def repo_config_path(tmp_path: Path, tmp_repo: Path):
 class _LangfuseCapture:
     """The client `start_langfuse` was given, and the spans it exported."""
 
-    def __init__(self, client: Langfuse, exporter: InMemorySpanExporter) -> None:
+    def __init__(self, client: Langfuse, exporter: InMemorySpanExporter, provider: TracerProvider) -> None:
         self.client = client
         self.exporter = exporter
+        self.provider = provider
 
     def spans(self):
         self.client.flush()
         return self.exporter.get_finished_spans()
+
+    @staticmethod
+    def share(*user_ids: str) -> None:
+        """Opt users in, as My profile does: only their runs are traced."""
+        for user_id in user_ids:
+            langfuse_tracing.start_sharing(user_id)
 
 
 @pytest.fixture
@@ -141,12 +148,15 @@ def langfuse_capture(monkeypatch):
     monkeypatch.setattr(core_tracing, "_hook", None)
     monkeypatch.setattr(langfuse_tracing, "_client", None)
     monkeypatch.setattr(langfuse_tracing, "_pseudonym_key", None)
+    # Nobody shares until a test says so.
+    monkeypatch.setattr(langfuse_tracing, "_sharing", set())
 
     # Through the privacy exporter: the spans are what would be sent.
     exporter = InMemorySpanExporter()
-    client = langfuse_tracing.build_client(span_exporter=exporter, tracer_provider=TracerProvider())
+    provider = TracerProvider()
+    client = langfuse_tracing.build_client(span_exporter=exporter, tracer_provider=provider)
     langfuse_tracing.start_langfuse(client)
-    yield _LangfuseCapture(client, exporter)
+    yield _LangfuseCapture(client, exporter, provider)
     client.shutdown()
 
 

@@ -1,7 +1,9 @@
 # Langfuse tracing
 
-JüNA can send every agent run to a Langfuse server of your own. The UI is at
-http://localhost:3000. It shows each run in full: the prompts, the model's
+JüNA can send agent runs to a Langfuse server of your own: only those of users
+who turned on "Include my chats in JüNA's evaluations" in My profile (see
+[Who is traced](#who-is-traced)). The UI is at http://localhost:3000. It shows
+each run in full: the prompts, the model's
 answers, every tool call with its arguments and result, specialist runs, their
 timings and token usage, and how the run ended. Runs are grouped by
 conversation (*session*) and by user, who appears as a pseudonym. Credentials
@@ -14,9 +16,10 @@ the chatbot's. `./juena down` leaves it running, so the traces stay viewable
 between chatbot restarts.
 
 LangSmith is still available in development. The two have independent
-switches, `LANGFUSE_TRACING` and `LANGSMITH_TRACING`. If both are on, every run
-goes to both. LangSmith is an external service that would receive every
-conversation, so production refuses `LANGSMITH_TRACING=true`.
+switches, `LANGFUSE_TRACING` and `LANGSMITH_TRACING`. If both are on, LangSmith
+receives every run and Langfuse only the shared ones. LangSmith is an external
+service that would receive every conversation, so production refuses
+`LANGSMITH_TRACING=true`.
 
 ## Production server
 
@@ -51,8 +54,8 @@ data and accounts.
 
 **Before collecting user conversations**, keep `LANGFUSE_TRACING=false` until:
 
-- the data protection officer has agreed the user notice (wording under
-  Retention below);
+- the data protection officer has agreed the profile text users agree to
+  (see [Who is traced](#who-is-traced));
 - capacity is verified with representative synthetic runs;
 - a synthetic trace has been followed through the VM's daily timer until both
   its ClickHouse files and its raw MinIO event file are gone;
@@ -60,8 +63,9 @@ data and accounts.
   copies are kept.
 
 Once approved, set it to `true` in `/etc/juena/juena.env` and run
-`sudo ./juena prod up`. The chatbot sends traces to `http://langfuse-web:3000`
-over the private production network.
+`sudo ./juena prod up`. My profile then offers the setting; nothing is sent
+until a user turns it on. The chatbot sends traces to
+`http://langfuse-web:3000` over the private production network.
 
 - **Upgrade:** change the web and worker image tags together (one release) and
   run `langfuse-up`.
@@ -96,12 +100,11 @@ that plus ClickHouse's 8-minute clean-up (`old_parts_lifetime`). Langfuse
 deletes asynchronously, so a backlog or an outage can carry deletion past
 day 30; do not promise a fixed deletion date.
 
-**User notice** (agree it with the data protection officer):
-
-> JüNA records a diagnostic trace for each chat request. Each trace becomes
-> due for automatic deletion 30 days after the request starts. Cleanup runs
-> daily and can take several additional days to finish, or longer after an
-> outage.
+**What users are told** is the profile text under "Help improve JüNA"
+(`Sharing` in `frontend/src/Profile.tsx`): it promises deletion 30 days after
+each request, with cleanup taking a few days longer, and deletion right away
+when they turn sharing off ([below](#deleted-when-a-user-turns-sharing-off)).
+Agree it with the data protection officer.
 
 **`WARNING prune.overdue`** means a trace or score older than 31 days is
 still readable through the API. It can fire on the first run, when older data
@@ -139,6 +142,32 @@ lists it.
 - **Test:** `JUENA_LANGFUSE_RETENTION_STACK=1 pytest tests/test_langfuse_retention_stack.py`
   starts its own disposable stack (never production's names), runs the daily
   job and follows the old data's original ClickHouse files until they are gone.
+
+### Deleted when a user turns sharing off
+
+Turning "Include my chats in JüNA's evaluations" off stops recording at once,
+a run in progress included, and deletes every trace of that user from the
+moment they turned it on to the moment they turned it off. Turning it on
+again starts a new period, which that deletion leaves alone.
+
+- **How.** The chatbot searches Langfuse for the user's pseudonym in that
+  period (`GET /api/public/v2/observations`) and deletes the traces it finds
+  (`DELETE /api/public/traces`), twice: right away, and 15 minutes later for
+  traces still on their way (Langfuse's search can lag about 10 minutes).
+  A failed pass is tried again every 5 minutes; the journal shows
+  `evaluation.deletion_failed`. Pending deletions are kept in the chatbot's
+  database (`trace_deletions`), so a restart does not lose them, and they
+  hold the pseudonym, not the user, so deleting the account does not stop
+  them.
+- **Not everything at once.** The traces leave the UI and API within
+  minutes. Their text leaves the disk at the next daily run, like any other
+  deleted row. Raw event files go at their 30-day expiry: one file holds
+  several users' traces. Outcome scores on a chat with no trace hold no
+  text and go at 30 days. Backups keep their copies until they expire.
+- **The wording counts.** Users agree to one version of the profile text
+  (`NOTICE_VERSION` in `src/juena/server/evaluation_sharing.py`). Raise it
+  when the text promises something new: until users agree again, they are
+  not traced.
 
 ## Development
 
@@ -210,7 +239,9 @@ and after a prompt change, can be compared side by side.
 - **Development only.** `/eval/build` exists only with `AUTH_DEV_BYPASS=true`.
   The runner signs in through `/auth/dev-login` and uses that user's saved
   Blablador key. The API must trace into this Langfuse project: the runner
-  reads JüNA's tool calls from its trace.
+  reads JüNA's tool calls from its trace. So before the first question the
+  runner turns on "Include my chats in JüNA's evaluations" for that user
+  (`PUT /auth/me/evaluation`); `--check` changes nothing.
 
 ```bash
 SERVER_PORT=8181 ./juena eval-serve      # in one terminal; first start clones the repositories
@@ -289,8 +320,10 @@ output is judged like any other. Read each verdict and its reasoning with
 `GET /api/public/v3/scores?traceId=<item trace>&fields=details` (`value` and
 `comment`).
 
-The judges send the question, evidence and answer to Blablador. All three
-concern public code.
+The judges send the question, evidence and answer to Blablador. In
+`eval-run`'s experiments all three concern public code. A rule pointed at
+shared user chats sends their content to Blablador too; the profile text
+announces that ("automatic quality checks by AI models on Blablador").
 
 ### Team labels, to check the judges
 
@@ -343,6 +376,28 @@ to retrieval, routing or tools need.
   `127.0.0.1:3000`. Langfuse's Postgres, ClickHouse, Redis and MinIO publish
   nothing, so nothing clashes with the chatbot's development Postgres on 5432.
   This works the same way on macOS, WSL and Linux.
+
+## Who is traced
+
+Only users who turned on "Include my chats in JüNA's evaluations" in My
+profile. It is off unless a user turns it on, and only the React page offers
+it. For everyone else no run gets a Langfuse handler, so nothing of theirs
+leaves the chatbot: no spans, no scores.
+
+- **Turning it on** applies from the user's next run. **Turning it off**
+  applies at once: a run in progress stops sending (Langfuse asks the
+  chatbot about each span as it ends), and what was recorded is deleted
+  ([Retention](#deleted-when-a-user-turns-sharing-off)).
+- **Research jobs** follow the setting at the moment the job starts.
+- **Where it is kept.** The `evaluation_shares` table, read into memory at
+  startup, because the tracing hook cannot wait for the database. That
+  works because the chatbot runs one server process; several would each
+  need to hear about a change.
+- **The API.** `GET /auth/me` reports it as `evaluation` (`available`,
+  `sharing`, `since`); `PUT /auth/me/evaluation` with `{"sharing": true}`
+  or `false` changes it, and is refused (409) while `LANGFUSE_TRACING` is
+  off. The journal records `evaluation.sharing_on` and
+  `evaluation.sharing_off`.
 
 ## What a trace is
 

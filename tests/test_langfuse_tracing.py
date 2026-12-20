@@ -37,6 +37,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Command, interrupt
 from opentelemetry import trace as otel_trace
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sse_starlette.sse import AppStatus
 
 import juena_core.tracing as core_tracing
@@ -118,6 +120,14 @@ def _hello() -> dict:
     return {"messages": [HumanMessage(content="hello")]}
 
 
+def _every_finished_span(capture) -> InMemorySpanExporter:
+    """Records every span a run finishes, whether or not Langfuse may send it."""
+
+    everything = InMemorySpanExporter()
+    capture.provider.add_span_processor(SimpleSpanProcessor(everything))
+    return everything
+
+
 def _by_trace(spans) -> dict[int, list]:
     traces: dict[int, list] = defaultdict(list)
     for span in spans:
@@ -132,6 +142,7 @@ async def test_live_run_controls_do_not_serialize_execution_handles_into_traces(
     from juena_core.server.streaming.own_task import run_in_own_task
 
     graph = _graph()
+    langfuse_capture.share("controlled-user")
     control = RunControl(thread_id="controlled-trace", user_id="controlled-user")
     run = AgentInputHandler.build_run_context(thread_id=control.thread_id, user_id=control.user_id, control=control)
     control.agent, control.config = graph, run.config
@@ -154,6 +165,10 @@ async def test_live_run_controls_do_not_serialize_execution_handles_into_traces(
 
 @pytest.mark.asyncio
 async def test_every_span_of_a_streamed_run_carries_session_and_user(langfuse_capture) -> None:
+    """Also proves the span filter drops none of a sharing user's spans."""
+
+    langfuse_capture.share("user-1")
+    everything = _every_finished_span(langfuse_capture)
     await _request(_graph(), _hello(), thread_id="thread-1", user_id="user-1")
 
     spans = langfuse_capture.spans()
@@ -165,13 +180,21 @@ async def test_every_span_of_a_streamed_run_carries_session_and_user(langfuse_ca
     for span in spans:
         assert span.attributes.get(SESSION) == session, span.name
         assert span.attributes.get(USER) == user, span.name
+    assert sorted(span.name for span in spans) == sorted(span.name for span in everything.get_finished_spans())
 
 
 @pytest.mark.asyncio
 async def test_without_run_inline_child_spans_lose_attribution(
     langfuse_capture, monkeypatch
 ) -> None:
-    """Proves the test above exercises the propagation `run_inline` fixes."""
+    """Proves the test above exercises the propagation `run_inline` fixes.
+
+    Without it, child spans lose their user. The span filter sends only spans
+    of a sharing user, so it drops them, and the trace arrives incomplete.
+    """
+
+    langfuse_capture.share("user-1")
+    everything = _every_finished_span(langfuse_capture)
 
     def without_run_inline(*, thread_id: str, user_id: str):
         tracing = langfuse_tracing._run_tracing(thread_id=thread_id, user_id=user_id)
@@ -183,14 +206,18 @@ async def test_without_run_inline_child_spans_lose_attribution(
 
     await _request(_graph(), _hello(), thread_id="thread-1", user_id="user-1")
 
-    spans = langfuse_capture.spans()
-    assert any(span.attributes.get(SESSION) != _ids("thread-1", "user-1")[0] for span in spans)
+    sent = {span.name for span in langfuse_capture.spans()}
+    unattributed = {span.name for span in everything.get_finished_spans()
+                    if span.attributes.get(USER) != _ids("thread-1", "user-1")[1]}
+    assert unattributed
+    assert not unattributed & sent
 
 
 @pytest.mark.asyncio
 async def test_answering_an_interrupt_is_a_new_trace_in_the_same_session(
     langfuse_capture,
 ) -> None:
+    langfuse_capture.share("user-1")
     graph = _graph(ask_first=True)
 
     await _request(graph, _hello(), thread_id="thread-1", user_id="user-1")
@@ -213,6 +240,7 @@ async def test_answering_an_interrupt_is_a_new_trace_in_the_same_session(
 async def test_concurrent_chats_never_mix_their_identities(langfuse_capture) -> None:
     graph = _graph()
     chats = [(f"thread-{n}", f"user-{n}") for n in range(20)]
+    langfuse_capture.share(*(user for _, user in chats))
 
     await asyncio.gather(
         *(_request(graph, _hello(), thread_id=t, user_id=u) for t, u in chats)
@@ -282,6 +310,7 @@ async def test_a_research_job_is_traced_in_the_session_of_its_chat(
 ) -> None:
     seen_configs: list[RunnableConfig] = []
     job = _research_job()
+    langfuse_capture.share(str(job.user_id))
 
     # The poller starts every job in an empty context; so does this.
     await asyncio.create_task(
@@ -431,6 +460,7 @@ async def test_stopping_the_server_mid_stream_flushes_the_graph_spans(
     Langfuse lifespan has flushed, and are lost.
     """
 
+    langfuse_capture.share("user-1")
     graph = _slow_graph()
 
     @asynccontextmanager
@@ -484,6 +514,7 @@ async def test_a_client_that_stops_reading_still_gets_its_graph_spans_flushed(
     paused at its `yield`, where no `finally` of its own would ever run.
     """
 
+    langfuse_capture.share("user-1")
     run = AgentInputHandler.build_run_context(thread_id="thread-1", user_id="user-1")
     released: list[bool] = []
     response = AgentStreamResponse(
@@ -531,3 +562,105 @@ async def test_research_start_waits_for_a_short_filesystem_save(monkeypatch, tmp
         await asyncio.sleep(0.05)
         assert not task.done()
     assert await asyncio.wait_for(task, 1) == {"report": "finished"}
+
+
+# --------------------------------------------------------------------------- #
+# Only users who include their chats in JüNA's evaluations are traced
+# --------------------------------------------------------------------------- #
+
+
+def _recorded_scores(capture, monkeypatch) -> list[dict]:
+    """The scores the run's end writes, through the client `start_langfuse` built."""
+
+    scores: list[dict] = []
+    monkeypatch.setattr(capture.client, "create_score", lambda **score: scores.append(score))
+    return scores
+
+
+async def _traced_request(graph, *, thread_id: str, user_id: str) -> None:
+    """One chat request as core runs it, including the report at its end."""
+
+    async def request() -> None:
+        run, tracing = AgentInputHandler.build_traced_run_context(thread_id=thread_id, user_id=user_id)
+        async for _ in graph.astream(_hello(), config=run.config, stream_mode=["updates", "messages", "custom"],
+                                     subgraphs=True, version="v2"):
+            pass
+        core_tracing.report_run(tracing, core_tracing.RunReport("stream", "completed"))
+
+    await asyncio.create_task(request(), context=contextvars.Context())
+
+
+@pytest.mark.asyncio
+async def test_a_user_who_does_not_share_sends_nothing(langfuse_capture, monkeypatch) -> None:
+    scores = _recorded_scores(langfuse_capture, monkeypatch)
+    everything = _every_finished_span(langfuse_capture)
+
+    await _traced_request(_graph(), thread_id="thread-1", user_id="user-1")
+
+    assert langfuse_capture.spans() == ()
+    assert scores == []
+    # Not even made: the run got no handler.
+    assert everything.get_finished_spans() == ()
+
+
+@pytest.mark.asyncio
+async def test_a_sharing_user_gets_spans_and_scores(langfuse_capture, monkeypatch) -> None:
+    """The counterpart of the test above: the same run, shared."""
+
+    langfuse_capture.share("user-1")
+    scores = _recorded_scores(langfuse_capture, monkeypatch)
+
+    await _traced_request(_graph(), thread_id="thread-1", user_id="user-1")
+
+    assert langfuse_capture.spans()
+    assert [score["name"] for score in scores] == ["outcome"]
+
+
+@pytest.mark.asyncio
+async def test_only_sharing_users_are_traced_among_concurrent_chats(langfuse_capture) -> None:
+    chats = [(f"thread-{n}", f"user-{n}") for n in range(10)]
+    sharing = chats[::2]
+    langfuse_capture.share(*(user for _, user in sharing))
+
+    await asyncio.gather(*(_request(_graph(), _hello(), thread_id=t, user_id=u) for t, u in chats))
+
+    users = {span.attributes.get(USER) for span in langfuse_capture.spans()}
+    assert users == {_ids(t, u)[1] for t, u in sharing}
+
+
+@pytest.mark.asyncio
+async def test_a_run_stops_sending_when_its_user_stops_sharing(langfuse_capture, monkeypatch) -> None:
+    """Turning sharing off in My profile cuts off a run that is in progress."""
+
+    langfuse_capture.share("user-1")
+    scores = _recorded_scores(langfuse_capture, monkeypatch)
+    model = GenericFakeChatModel(messages=itertools.cycle([AIMessage(content="an answer")]))
+
+    async def before(state: MessagesState):
+        return {"messages": [await model.ainvoke(state["messages"])]}
+
+    async def after(state: MessagesState):
+        langfuse_tracing.stop_sharing("user-1")  # what the endpoint does
+        return {"messages": [await model.ainvoke(state["messages"])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("before", before)
+    builder.add_node("after", after)
+    builder.add_edge(START, "before")
+    builder.add_edge("before", "after")
+    builder.add_edge("after", END)
+
+    await _traced_request(builder.compile(checkpointer=InMemorySaver()), thread_id="thread-1", user_id="user-1")
+
+    # What ended before the switch was sent; the rest, the root included, was not.
+    assert sorted(span.name for span in langfuse_capture.spans()) == ["GenericFakeChatModel", "before"]
+    assert scores == []
+
+
+@pytest.mark.asyncio
+async def test_a_research_job_of_a_user_who_does_not_share_sends_nothing(langfuse_capture) -> None:
+    job = _research_job()
+
+    await asyncio.create_task(runner._invoke(_research_graph([]), job), context=contextvars.Context())
+
+    assert langfuse_capture.spans() == ()

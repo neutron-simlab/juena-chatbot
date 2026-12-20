@@ -50,6 +50,36 @@ def _same_every_time(recording: dict) -> dict:
     return json.loads(re.sub(r'"\d{4}-\d\d-\d\dT[^"]+"', '"2026-01-01T00:00:00Z"', text))
 
 
+def _specialist(event: dict) -> str | None:
+    """The id of the ``task`` call whose specialist this event belongs to, if any.
+
+    A specialist's own steps carry it as ``parent_tool_call_id``; the "Ran task"
+    that ends the specialist's work carries it as ``tool_call_id``.
+    """
+    if event.get("parent_tool_call_id"):
+        return event["parent_tool_call_id"]
+    if event.get("tool") == "task" and event.get("phase") == "tool":
+        return event["tool_call_id"]
+    return None
+
+
+def _one_specialist_after_the_other(events: list[dict]) -> list[dict]:
+    """List the steps of specialists working at once one specialist at a time.
+
+    Specialists work side by side, so whose step arrives first changes from run
+    to run. Between two of JüNA's own events, this puts one specialist's steps
+    first, then the next one's, each still in the order that specialist took them.
+    """
+    ordered, held = [], []
+    for event in events:
+        if _specialist(event):
+            held.append(event)
+        else:
+            ordered += sorted(held, key=_specialist) + [event]  # sorted() keeps equal keys in their order
+            held = []
+    return ordered + sorted(held, key=_specialist)
+
+
 @pytest.mark.asyncio
 async def test_the_recorded_answers_are_what_the_server_sends_today(api) -> None:
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{PORT}/", timeout=20) as client:
@@ -104,4 +134,7 @@ async def test_the_recorded_answers_are_what_the_server_sends_today(api) -> None
     recording = _same_every_time(recording)
     if os.getenv("JUENA_RECORD_EVENTS"):
         RECORDING.write_text(json.dumps(recording, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert recording == json.loads(RECORDING.read_text(encoding="utf-8")), __doc__
+    recorded = json.loads(RECORDING.read_text(encoding="utf-8"))
+    for answer in (recording, recorded):
+        answer["specialists"]["events"] = _one_specialist_after_the_other(answer["specialists"]["events"])
+    assert recording == recorded, __doc__

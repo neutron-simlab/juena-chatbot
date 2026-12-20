@@ -219,7 +219,8 @@ function Home({ config, user, chats, onChange, onExpired }: {
         {(narrow || menuHidden) && <button type="button" className="icon-button" aria-label="New chat" onClick={startNew}><SquarePen aria-hidden /></button>}
       </header>}
       {page === 'profile'
-        ? <Profile {...{ user, approval, onExpired }} onKeys={updateKeys} onBack={backToChat} />
+        ? <Profile {...{ user, approval, onExpired }} onKeys={updateKeys} onBack={backToChat}
+            onEvaluation={evaluation => onChange({ user: { ...user, evaluation } })} />
         : page === 'admin'
         ? <Admin onExpired={onExpired} onBack={backToChat} />
         : turns || current === fresh

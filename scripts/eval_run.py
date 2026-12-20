@@ -1,6 +1,7 @@
 """Run JüNA on an evaluation dataset as a Langfuse experiment: `juena eval-run`.
 
-Development only. It signs in through `/auth/dev-login` (AUTH_DEV_BYPASS) and
+Development only. It signs in through `/auth/dev-login` (AUTH_DEV_BYPASS),
+includes that user's chats in the evaluations (JüNA traces no one else), and
 sends each question, in a new chat, through the running API exactly as the UI
 would, so the run uses the real supervisor, specialists, tools and index. The
 API must be `juena eval-serve`: limited to the dataset's repositories.
@@ -445,6 +446,29 @@ def sign_in(api_url: str) -> str:
     return token
 
 
+def include_in_evaluations(api_url: str, token: str) -> None:
+    """Turn on "Include my chats in JüNA's evaluations" for the development user.
+
+    JüNA traces only users who turned it on, and every question needs
+    JüNA's own trace next to the experiment's.
+
+    Args:
+        api_url: The development API.
+        token: The development user's session.
+
+    Raises:
+        SystemExit: The API records nothing, or refused.
+    """
+
+    from juena_core.server.identity import SESSION_COOKIE_NAME
+
+    response = httpx.put(f"{api_url}/auth/me/evaluation", json={"sharing": True},
+                         cookies={SESSION_COOKIE_NAME: token}, timeout=30)
+    if response.status_code == 409:
+        raise SystemExit(f"{api_url} records nothing for evaluation: start it with LANGFUSE_TRACING=true.")
+    response.raise_for_status()
+
+
 def _positive(text: str) -> int:
     if not text.isdigit() or int(text) < 1:
         raise argparse.ArgumentTypeError("must be a whole number of at least 1")
@@ -485,6 +509,7 @@ def main() -> int:
     print(f"{len(cases)} questions match the API's index, and the API serves exactly their repositories.")
     if args.check:
         return 0
+    include_in_evaluations(args.api, token)
 
     from langfuse import Langfuse, propagate_attributes
 

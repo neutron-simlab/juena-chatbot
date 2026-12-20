@@ -462,3 +462,31 @@ def test_one_failed_chat_out_of_two_is_reported() -> None:
         "d/second: failed, see its trace",
     ]
     assert eval_run.completion_problems(requested[:1], requested[:1], result.item_results) == []
+
+
+@pytest.mark.parametrize(("status", "refused"), [(200, None), (409, "LANGFUSE_TRACING=true")])
+def test_the_run_includes_its_user_in_the_evaluations(monkeypatch, status: int, refused: str | None) -> None:
+    """Sent as a script, without an Origin: core's browser guard lets that through."""
+    import httpx
+
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, json={"available": True, "sharing": True, "since": "2026-12-21T00:00:00+00:00"})
+
+    def put(url: str, **kwargs):
+        with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+            return client.put(url, **kwargs)
+
+    monkeypatch.setattr(eval_run.httpx, "put", put)
+    if refused:
+        with pytest.raises(SystemExit, match=refused):
+            eval_run.include_in_evaluations("http://127.0.0.1:8080", "session-token")
+    else:
+        eval_run.include_in_evaluations("http://127.0.0.1:8080", "session-token")
+    [request] = seen
+    assert str(request.url) == "http://127.0.0.1:8080/auth/me/evaluation"
+    assert json.loads(request.content) == {"sharing": True}
+    assert "origin" not in request.headers
+    assert "session-token" in request.headers["cookie"]
