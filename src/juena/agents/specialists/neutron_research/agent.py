@@ -44,9 +44,8 @@ NEUTRON_RESEARCH_SPECIALIST_DESCRIPTION = (
 )
 NEUTRON_RESEARCH_SPECIALIST_PROVIDER = Provider.BLABLADOR.value
 # The software specialist's model and host. Qwen at JUWELS wrote only 8
-# tokens/s at a 367k-token context; HZDR serves DeepSeek faster but only about
-# 30 requests a minute, so juena_core paces it and JUWELS serves the same model
-# when HZDR still refuses.
+# tokens/s at a 367k-token context; HZDR serves DeepSeek faster but limits the
+# requests a minute per key, and JUWELS serves the same model when HZDR refuses.
 NEUTRON_RESEARCH_SPECIALIST_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_HZDR.value
 NEUTRON_RESEARCH_SPECIALIST_BACKUP_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_JUWELS.value
 

@@ -45,6 +45,9 @@ logger = get_logger(__name__)
 JUENA_AGENT_ID = "juena"
 SUMMARIZER_PROVIDER = Provider.BLABLADOR.value
 SUMMARIZER_MODEL = BlabladorModelName.GPT_OSS.value
+# The supervisor usually runs on the default model, DeepSeek at HZDR, so the
+# default alone is no backup. JUWELS serves the same model under its own limit.
+SUPERVISOR_BACKUP_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_JUWELS.value
 SUPERVISOR_TASK_DESCRIPTION = """Delegate a substantive domain task to a specialist.
 Give the specialist a self-contained objective with only the relevant user context and
 saved preferences. Prefer one specialist; use more only for an explicit comparison or
@@ -188,7 +191,10 @@ async def create_juena_agent(
     middleware = build_supervisor_middleware(
         backend=supervisor_backend,
         summarizer_model=summarizer_model,
-        fallback_models=fallback_models,
+        fallback_models=[
+            *build_fallback_models([(Provider.BLABLADOR.value, SUPERVISOR_BACKUP_MODEL)]),
+            *fallback_models,
+        ],
         # Raw specialists: `build_supervisor_middleware` applies the delegation
         # boundary itself. See `juena_core.agents.delegation` for what may cross
         # into a specialist and what comes back.

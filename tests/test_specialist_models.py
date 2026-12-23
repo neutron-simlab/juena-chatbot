@@ -101,7 +101,6 @@ def test_specialists_stream_with_one_retry_layer_and_a_real_fallback(monkeypatch
     assert model.streaming is True
     assert model.stream_usage is True
     assert model.max_retries == 0
-    assert model.rate_limiter is not None
     fallback = next(m for m in captured["middleware"] if isinstance(m, ModelFallbackMiddleware))
     assert [m.model_name for m in fallback.models] == [
         BlabladorModelName.DEEPSEEK_V41_FLASH_JUWELS.value,
