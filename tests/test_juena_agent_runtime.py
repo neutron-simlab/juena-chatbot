@@ -260,6 +260,7 @@ async def test_supervisor_assembly_registers_both_specialists(
     context7_tool = object()
     tavily_tool = object()
     fallback_model = object()
+    supervisor_backup = object()
     context7_runtime = SimpleNamespace(tools=[context7_tool])
     store = InMemoryStore()
 
@@ -284,7 +285,7 @@ async def test_supervisor_assembly_registers_both_specialists(
 
     def fake_build_chat_model(**kwargs: Any) -> object:
         created.setdefault("model_calls", []).append(kwargs)
-        if kwargs["model"].startswith("Qwen 3.8 Flash Next"):
+        if kwargs["model"].startswith("alias-qwen3.8-flash-next"):
             return specialist_summarizer_model
         return supervisor_model if kwargs["model"] == "user-model" else summarizer_model
 
@@ -323,7 +324,15 @@ async def test_supervisor_assembly_registers_both_specialists(
     monkeypatch.setattr(juena_agent, "build_chat_model", fake_build_chat_model)
     monkeypatch.setattr(juena_agent, "load_optional_context7_tools", fake_context7_loader)
     monkeypatch.setattr(juena_agent, "load_optional_tavily_tool", lambda: tavily_tool)
-    monkeypatch.setattr(juena_agent, "build_fallback_models", lambda: [fallback_model])
+    monkeypatch.setattr(
+        juena_agent,
+        "build_fallback_models",
+        lambda specs=None: (
+            [supervisor_backup]
+            if specs == [("blablador", "alias-deepseek-v41-flash-booster")]
+            else [fallback_model]
+        ),
+    )
     monkeypatch.setattr(juena_agent, "build_software_specialist", fake_build_software_specialist)
     monkeypatch.setattr(
         juena_agent,
@@ -351,7 +360,7 @@ async def test_supervisor_assembly_registers_both_specialists(
         },
         {
             "provider": "blablador",
-            "model": "Qwen 3.8 Flash Next 125B - strong general model, ~940k context",
+            "model": "alias-qwen3.8-flash-next-940k",
             "temperature": 0.0,
             "max_tokens": 32_768,
         },
@@ -395,6 +404,9 @@ async def test_supervisor_assembly_registers_both_specialists(
     assert any(isinstance(item, FilesystemMiddleware) for item in middleware)
     assert any(isinstance(item, RuntimeModelMiddleware) for item in middleware)
     assert not any(isinstance(item, SkillsMiddleware) for item in middleware)
+    # The default model is what the supervisor usually runs on, so it needs another one first.
+    fallback = next(item for item in middleware if type(item).__name__ == "ModelFallbackMiddleware")
+    assert fallback.models == [supervisor_backup, fallback_model]
 
     assert any(isinstance(item, RepeatedToolCallMiddleware) for item in middleware)
     assert not any(isinstance(item, TodoListMiddleware) for item in middleware)
@@ -465,7 +477,7 @@ async def test_missing_optional_capabilities_do_not_remove_specialists(
     monkeypatch.setattr(juena_agent, "build_chat_model", lambda **_kwargs: object())
     monkeypatch.setattr(juena_agent, "load_optional_context7_tools", no_context7)
     monkeypatch.setattr(juena_agent, "load_optional_tavily_tool", lambda: None)
-    monkeypatch.setattr(juena_agent, "build_fallback_models", lambda: [])
+    monkeypatch.setattr(juena_agent, "build_fallback_models", lambda specs=None: [])
     monkeypatch.setattr(juena_agent, "build_software_specialist", build_software)
     monkeypatch.setattr(juena_agent, "build_neutron_research_specialist", build_neutron)
     monkeypatch.setattr(

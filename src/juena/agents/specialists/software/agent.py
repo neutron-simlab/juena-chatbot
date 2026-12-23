@@ -52,8 +52,8 @@ SOFTWARE_SPECIALIST_DESCRIPTION = (
     "when the sandbox is enabled, this specialist can execute them automatically in isolation."
 )
 SOFTWARE_SPECIALIST_PROVIDER = Provider.BLABLADOR.value
-# HZDR is much faster per call but limited to about 30 requests a minute, so
-# juena_core paces it; JUWELS serves the same model when HZDR still refuses.
+# HZDR is much faster per call but limits the requests a minute per key; JUWELS
+# serves the same model when HZDR refuses.
 SOFTWARE_SPECIALIST_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_HZDR.value
 SOFTWARE_SPECIALIST_BACKUP_MODEL = BlabladorModelName.DEEPSEEK_V41_FLASH_JUWELS.value
 _SPECIALIST_SKILLS_PATH = Path(__file__).with_name("skills")
